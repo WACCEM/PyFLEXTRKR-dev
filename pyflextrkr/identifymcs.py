@@ -85,56 +85,10 @@ def identifymcs_tb(config):
 
     ###################################################################
     # Identify MCSs
-    trackidx_mcs = []
-    trackid_nonmcs = []
-
-    mcstype = np.zeros(ntracks_all, dtype=np.int16)
-    mcsstatus = np.full((ntracks_all, max_trackduration), fillval, dtype=np.int16)
-
-    logger.debug(f"Total number of tracks to check: {ntracks_all}")
-    for nt in range(0, ntracks_all):
-        # Get data for a given track
-        track_corearea = trackstat_corearea[nt, :].data
-        # Get CCS area
-        track_ccsarea = trackstat_corearea[nt, :].data + trackstat_coldarea[nt, :].data
-
-        # Remove fill values
-        track_corearea = track_corearea[
-            (~np.isnan(track_corearea)) & (track_corearea != 0)
-        ]
-        track_ccsarea = track_ccsarea[~np.isnan(track_ccsarea)]
-
-        # Must have a cold core
-        if np.shape(track_corearea)[0] != 0 and np.nanmax(track_corearea > 0):
-
-            # Cold cloud shield area requirement
-            iccs = np.array(np.where(track_ccsarea > mcs_tb_area_thresh))[0, :]
-            nccs = len(iccs)
-
-            # Find continuous times
-            groups = np.split(iccs, np.where(np.diff(iccs) > timegap)[0] + 1)
-            nbreaks = len(groups)
-
-            # System may have multiple periods satisfying area and duration requirements
-            # Loop over each period
-            if len(iccs) > 0:
-                for t in range(0, nbreaks):
-                    # Duration requirement
-                    # Duration length should be group's last index - first index + 1
-                    duration_group = np.multiply(
-                        (groups[t][-1] - groups[t][0] + 1), time_resolution
-                    )
-                    if duration_group >= duration_thresh:
-                        mcstype[nt] = 1
-                        mcsstatus[nt, groups[t][:]] = 1
-                        trackidx_mcs = np.append(trackidx_mcs, nt)
-                    else:
-                        # Size requirement met but too short of a period
-                        trackid_nonmcs = np.append(trackid_nonmcs, nt)
-
-            else:
-                # Size requirement not met
-                trackid_nonmcs = np.append(trackid_nonmcs, nt)
+    trackidx_mcs, trackid_nonmcs, mcstype, mcsstatus = identify_mcs_tracks(
+        trackstat_corearea, trackstat_coldarea, ntracks_all, mcs_tb_area_thresh,
+        timegap, time_resolution, duration_thresh, max_trackduration, fillval, logger
+    )
 
     ################################################################
     # Get unique track indices
@@ -433,3 +387,105 @@ def identifymcs_tb(config):
     logger.info(f"{statistics_outfile}")
 
     return statistics_outfile
+
+
+def identify_mcs_tracks(
+        trackstat_corearea, 
+        trackstat_coldarea, 
+        ntracks_all, 
+        mcs_tb_area_thresh,
+        timegap,
+        time_resolution, 
+        duration_thresh,
+        max_trackduration,
+        fillval, 
+        logger,
+):
+    """
+    Identify tracks that meet MCS criteria based on area and duration thresholds.
+    
+    Args:
+        trackstat_corearea: 
+            Sparse array of core area for each track and time
+        trackstat_coldarea: 
+            Sparse array of cold area for each track and time
+        ntracks_all: 
+            Total number of tracks to check
+        mcs_tb_area_thresh: 
+            Area threshold for MCS cold cloud shield
+        timegap: M
+            aximum allowed time gap between continuous periods
+        time_resolution: 
+            Time resolution of the data
+        duration_thresh: 
+            Minimum duration required for MCS classification
+        max_trackduration: 
+            Maximum track duration
+        fillval: 
+            Fill value for missing data
+        logger: 
+            Logger object for messages
+        
+    Returns:
+        tuple: (trackidx_mcs, trackid_nonmcs, mcstype, mcsstatus)
+            trackidx_mcs: 
+                Indices of tracks classified as MCS
+            trackid_nonmcs: 
+                Indices of tracks not classified as MCS
+            mcstype: 
+                Array indicating MCS type for each track
+            mcsstatus: 
+                2D array of MCS status for each track and time
+    """
+    trackidx_mcs = []
+    trackid_nonmcs = []
+
+    mcstype = np.zeros(ntracks_all, dtype=np.int16)
+    mcsstatus = np.full((ntracks_all, max_trackduration), fillval, dtype=np.int16)
+
+    logger.debug(f"Total number of tracks to check: {ntracks_all}")
+    for nt in range(0, ntracks_all):
+        # Get data for a given track
+        track_corearea = trackstat_corearea[nt, :].data
+        # Get CCS area
+        track_ccsarea = trackstat_corearea[nt, :].data + trackstat_coldarea[nt, :].data
+
+        # Remove fill values
+        track_corearea = track_corearea[
+            (~np.isnan(track_corearea)) & (track_corearea != 0)
+        ]
+        track_ccsarea = track_ccsarea[~np.isnan(track_ccsarea)]
+
+        # Must have a cold core
+        if np.shape(track_corearea)[0] != 0 and np.nanmax(track_corearea > 0):
+
+            # Cold cloud shield area requirement
+            iccs = np.array(np.where(track_ccsarea > mcs_tb_area_thresh))[0, :]
+            nccs = len(iccs)
+
+            # Find continuous times
+            groups = np.split(iccs, np.where(np.diff(iccs) > timegap)[0] + 1)
+            nbreaks = len(groups)
+
+            # System may have multiple periods satisfying area and duration requirements
+            # Loop over each period
+            if len(iccs) > 0:
+                for t in range(0, nbreaks):
+                    # Duration requirement
+                    # Duration length should be group's last index - first index + 1
+                    duration_group = np.multiply(
+                        (groups[t][-1] - groups[t][0] + 1), time_resolution
+                    )
+                    if duration_group >= duration_thresh:
+                        mcstype[nt] = 1
+                        mcsstatus[nt, groups[t][:]] = 1
+                        trackidx_mcs = np.append(trackidx_mcs, nt)
+                    else:
+                        # Size requirement met but too short of a period
+                        trackid_nonmcs = np.append(trackid_nonmcs, nt)
+
+            else:
+                # Size requirement not met
+                trackid_nonmcs = np.append(trackid_nonmcs, nt)
+                
+    return trackidx_mcs, trackid_nonmcs, mcstype, mcsstatus
