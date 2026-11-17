@@ -11,12 +11,12 @@ import pytest
 from pyflextrkr import movement_speed as dense_step
 from pyflextrkr.movement_speed_rows import MOVEMENT_NAMES, movement_speed_rows
 from pyflextrkr.rowstats import dense_to_rows, read_tables, table_differences, write_rows
-from test_movement_speed import make_config, pixel_dir, write_pixel_files  # noqa: F401  (pixel_dir is a fixture)
+from test_movement_speed import make_config, pixel_dir, row_pixel_dir, write_pixel_files  # noqa: F401  (pixel_dir, row_pixel_dir are fixtures)
 
 DATES = "20250502.1900_20250502.2000"
 
 
-def run_both(pixel_dir, name, **overrides):
+def run_both(pixel_dir, name, with_row_track=False, **overrides):
     """
     Run the dense and the rows step on the same inputs.
 
@@ -25,6 +25,8 @@ def run_both(pixel_dir, name, **overrides):
             Folder with the synthetic pixel files (fixture of test_movement_speed).
         name: string
             Name of the run (folder below pixel_dir).
+        with_row_track: boolean (default False)
+            True: the statistics have the 4th track of the fixture row_pixel_dir (one row of the grid, no measurable movement).
         **overrides:
             Config keys to change.
 
@@ -32,7 +34,7 @@ def run_both(pixel_dir, name, **overrides):
         dense_tables, rows_tables: RowTables
             dense_to_rows of the dense final file, and the tables the rows step wrote.
     """
-    config = dict(make_config(pixel_dir, name), **overrides)
+    config = dict(make_config(pixel_dir, name, with_row_track=with_row_track), **overrides)
     stats = config["stats_outpath"]
     write_rows(dense_to_rows(f"{stats}robust_{DATES}.nc"), f"{stats}robust_{DATES}.rows")
     dense_file = dense_step.movement_speed(config)
@@ -69,6 +71,23 @@ def test_the_robust_variables_are_kept_and_the_movement_variables_added(pixel_di
     assert set(rows.meta["vars_2d"]) == set(robust.meta["vars_2d"]) | set(MOVEMENT_NAMES)
     assert np.array_equal(rows.entries["base_time"], robust.entries["base_time"])
     assert rows.meta["global_attrs"]["max_speed_thresh"] == 50
+
+
+def test_a_track_without_measurable_movement_is_counted_and_the_rows_equal_the_dense_step(row_pixel_dir):
+    dense, rows = run_both(row_pixel_dir, "rows_e", with_row_track=True, speed_max_nan_pair_fraction=0.5)
+    assert table_differences(dense, rows) == []
+    assert rows.meta["global_attrs"]["speed_pairs_measured"] == 29 and rows.meta["global_attrs"]["speed_pairs_without_movement"] == 11
+    assert np.isfinite(rows.entries["movement_speed"]).sum() == 18
+
+
+def test_the_rows_step_stops_above_the_limit_of_pairs_without_movement(row_pixel_dir):
+    config = make_config(row_pixel_dir, "rows_f", with_row_track=True)
+    stats = config["stats_outpath"]
+    write_rows(dense_to_rows(f"{stats}robust_{DATES}.nc"), f"{stats}robust_{DATES}.rows")
+    with pytest.raises(RuntimeError, match="11 of 29"):
+        movement_speed_rows(config)                                           # default limit 5 %
+    with pytest.raises(ValueError):
+        movement_speed_rows(dict(config, speed_max_nan_pair_fraction=2))
 
 
 def test_input_and_output_must_differ(pixel_dir):

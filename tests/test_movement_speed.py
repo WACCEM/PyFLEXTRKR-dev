@@ -13,6 +13,7 @@ import os
 import sys
 import copy
 import tracemalloc
+import warnings
 import numpy as np
 import pytest
 import xarray as xr
@@ -239,11 +240,14 @@ def texture(rng, n):
     return rng.uniform(5, 60, (n, n))
 
 
-def write_pixel_files(path):
+def write_pixel_files(path, with_row_track=False):
     """12 files with three tracks: 1 (8x8, starts at file 2, +2 px east per step, one jump of 6 px), 2 (8x8, 1 px north per
-    step, all files), 3 (3x3, too small to be measured). Pixel track number = track index + 1."""
+    step, all files), 3 (3x3, too small to be measured). Pixel track number = track index + 1.
+    with_row_track=True (default False) adds track 4: 20 pixels in ONE row of the grid in all files (big enough to be measured, but
+    its bounding box has no row: the cross-correlation is empty and no movement can be measured)."""
     rng = np.random.default_rng(10)
     tex = {1: texture(rng, 8), 2: texture(rng, 8), 3: texture(rng, 3)}
+    tex4 = np.random.default_rng(12).uniform(5, 60, 20)
     x1 = 10
     for i in range(NFILES):
         track = np.zeros((NY, NX), dtype=np.int32)
@@ -258,6 +262,9 @@ def write_pixel_files(path):
         field[y2:y2 + 8, 60:68] = tex[2]
         track[5:8, 5:8] = 3
         field[5:8, 5:8] = tex[3]
+        if with_row_track:
+            track[70, 20:40] = 4
+            field[70, 20:40] = tex4
         t = BASETIME0 + i * DT
         stamp = f"20250502_{19 + (5 * i) // 60:02d}{(5 * i) % 60:02d}00"
         xr.Dataset(
@@ -272,7 +279,9 @@ def stats_start_times():
     return start
 
 
-def make_config(root, name):
+def make_config(root, name, with_row_track=False):
+    """Config of the synthetic run and its robust statistics file (3 tracks; 4 with with_row_track=True, default False: track 4 is
+    in all 12 files, see write_pixel_files)."""
     out = os.path.join(root, name)
     os.makedirs(os.path.join(out, "stats"), exist_ok=True)
     config = {
@@ -283,13 +292,16 @@ def make_config(root, name):
         "pixeltracking_outpath": os.path.join(root, "pixel") + "/", "pixeltracking_filebase": "mcstrack_",
         "track_number_for_speed": "dbztracknumber", "track_field_for_speed": "dbz_comp", "min_size_thresh_for_speed": 20,
     }
-    base = np.full((3, NFILES), np.nan)
+    ntracks = 4 if with_row_track else 3
+    base = np.full((ntracks, NFILES), np.nan)
     start = stats_start_times()
     base[0, :8] = start[0] + np.arange(8) * DT
     base[1, :] = start[1] + np.arange(NFILES) * DT
     base[2, :] = start[2] + np.arange(NFILES) * DT
-    xr.Dataset({"base_time": (["tracks", "times"], base), "track_duration": (["tracks"], np.array([8, 12, 12]))},
-               coords={"tracks": np.arange(3), "times": np.arange(NFILES)}).to_netcdf(
+    if with_row_track:
+        base[3, :] = BASETIME0 + np.arange(NFILES) * DT
+    xr.Dataset({"base_time": (["tracks", "times"], base), "track_duration": (["tracks"], np.array([8, 12, 12, 12][:ntracks]))},
+               coords={"tracks": np.arange(ntracks), "times": np.arange(NFILES)}).to_netcdf(
         config["stats_outpath"] + "robust_20250502.1900_20250502.2000.nc")
     return config
 
@@ -299,6 +311,15 @@ def pixel_dir(tmp_path_factory):
     root = tmp_path_factory.mktemp("speed")
     os.makedirs(root / "pixel")
     write_pixel_files(str(root / "pixel"))
+    return str(root)
+
+
+@pytest.fixture(scope="module")
+def row_pixel_dir(tmp_path_factory):
+    """Synthetic pixel files with the 4th track that occupies one row of the grid."""
+    root = tmp_path_factory.mktemp("speed_row")
+    os.makedirs(root / "pixel")
+    write_pixel_files(str(root / "pixel"), with_row_track=True)
     return str(root)
 
 
@@ -365,7 +386,8 @@ class TestMovementSpeedEndToEnd:
         b = xr.open_dataset(new_file, decode_times=False, mask_and_scale=False)
         assert set(a.data_vars) == set(b.data_vars)
         assert b.attrs["max_speed_thresh"] == a.attrs["max_speed_thresh"] == 50
-        assert set(b.attrs) == set(a.attrs) and set(b.coords) == set(a.coords)
+        assert set(b.attrs) - {"speed_pairs_measured", "speed_pairs_without_movement"} == set(a.attrs) and set(b.coords) == set(a.coords)
+        assert b.attrs["speed_pairs_measured"] == 7 + 11 and b.attrs["speed_pairs_without_movement"] == 0     # track 1: 7 pairs, track 2: 11
         for name in a.data_vars:
             assert_same(b[name].values, a[name].values, err_msg=name)
             assert b[name].dtype == a[name].dtype and b[name].dims == a[name].dims
@@ -380,6 +402,104 @@ class TestMovementSpeedEndToEnd:
         np.testing.assert_allclose(speed[1, :11], 10.0, rtol=1e-5)
         assert np.isnan(speed[1, 11])
         assert np.all(np.isnan(speed[2]))                                                  # track 3 (3x3 pixels) is too small
+
+
+class TestTrackWithoutMeasurableMovement:
+    """A track that occupies one row of the grid in both files (20 pixels, so it is measured) has an empty bounding box: the old code
+    stopped the whole step with an IndexError (np.quantile of the empty map). Now its lags are NaN, it is logged and counted."""
+
+    def pairs(self, root, i):
+        files = sorted(os.listdir(os.path.join(root, "pixel")))
+        return os.path.join(root, "pixel", files[i]), os.path.join(root, "pixel", files[i + 1])
+
+    def test_the_old_code_stops_and_the_new_code_gives_nan_for_that_track_only(self, row_pixel_dir, pixel_dir, caplog):
+        config4, config3 = make_config(row_pixel_dir, "wr", with_row_track=True), make_config(pixel_dir, "wr3")
+        with pytest.raises(IndexError):
+            ref.movement_of_feature_fft(self.pairs(row_pixel_dir, 3), 4, config4)
+        track, y, x, _, _, pixel_length = new.movement_of_feature_fft(self.pairs(row_pixel_dir, 3), 4, config4, sparse=True)
+        assert_same(track, [0, 1, 3])                                       # the row track is measured, with NaN lags
+        assert np.isnan(y[2]) and np.isnan(x[2])                           # (pixel_length is the fixed pixel_radius here, NaN with area_method latlon)
+        # the other tracks are exactly what the same pair gives without the row track (and the old code)
+        track3, y3, x3, _, _, pixel_length3 = new.movement_of_feature_fft(self.pairs(pixel_dir, 3), 3, config3, sparse=True)
+        assert_same(track3, [0, 1])
+        assert_same(y[:2], y3)
+        assert_same(x[:2], x3)
+        assert_same(pixel_length[:2], pixel_length3)
+        assert_same(y3, ref.movement_of_feature_fft(self.pairs(pixel_dir, 3), 3, config3)[0][[0, 1]])
+        assert "No movement measurable for track 3" in caplog.text
+
+    def test_a_tied_maximum_keeps_the_old_values_and_is_logged(self, tmp_path, caplog):
+        """No pixel above the 99.5 % quantile (here a field of zeros, a constant map): not a crash, and the values are not changed
+        (a huge lag from the cast of NaN to int, as in the frozen reference), only logged."""
+        files = []
+        for i in range(2):
+            track = np.zeros((NY, NX), dtype=np.int32)
+            field = np.full((NY, NX), np.nan, dtype=np.float32)
+            track[10:15, 10 + i:15 + i] = 1                                   # 25 pixels, rain rate 0
+            field[10:15, 10 + i:15 + i] = 0.0
+            f = str(tmp_path / f"mcstrack_20250502_19{5 * i:02d}00.nc")
+            xr.Dataset({"time": (["time"], np.array([BASETIME0 + i * DT])), "dbztracknumber": (["time", "y", "x"], track[None]),
+                        "dbz_comp": (["time", "y", "x"], field[None])}).to_netcdf(f)
+            files.append(f)
+        config = {"track_number_for_speed": "dbztracknumber", "track_field_for_speed": "dbz_comp",
+                  "min_size_thresh_for_speed": 20, "pixel_radius": 3.0}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")                                   # numpy: mean of empty slice, invalid value in cast
+            new_result = new.movement_of_feature_fft(tuple(files), 1, config)
+            old_result = ref.movement_of_feature_fft(tuple(files), 1, config)
+        for a, b in zip(new_result, old_result):
+            assert_same(a, b)
+        assert abs(new_result[0][0]) > 1e15                                   # the huge lag that max_speed_thresh removes
+        assert "No pixel above the 99.5 % quantile" in caplog.text
+
+    def test_count_and_limit(self, row_pixel_dir):
+        config = make_config(row_pixel_dir, "wc", with_row_track=True)
+        results = [new.movement_of_feature_fft(self.pairs(row_pixel_dir, i), 4, config, sparse=True) for i in range(NFILES - 1)]
+        assert new.count_unmeasurable_pairs(results, dict(config, speed_max_nan_pair_fraction=1)) == (7 + 11 + 11, 11)
+        with pytest.raises(RuntimeError, match="speed_max_nan_pair_fraction"):
+            new.count_unmeasurable_pairs(results, config)                  # 11 of 29 = 38 % > the default 5 %
+        assert new.count_unmeasurable_pairs(results, dict(config, speed_max_nan_pair_fraction=0.4))[1] == 11
+        with pytest.raises(RuntimeError):
+            new.count_unmeasurable_pairs(results, dict(config, speed_max_nan_pair_fraction=0.37))
+
+    @pytest.mark.parametrize("n_nan, limit, stops", [(5, None, False), (6, None, True), (6, 0.06, False), (7, 0.06, True), (1, 0, True),
+                                                       (0, 0, False), (100, 1, False), (5, 0.05, False), (0, None, False)])
+    def test_the_limit_is_a_share_of_the_measured_pairs(self, n_nan, limit, stops):
+        # 100 measured feature pairs in 10 file pairs, n_nan of them with a NaN lag
+        lag = np.zeros(100)
+        lag[:n_nan] = np.nan
+        results = [(np.arange(10), lag[10 * i:10 * i + 10], lag[10 * i:10 * i + 10], 300.0, 0.0, np.ones(10)) for i in range(10)]
+        config = {} if limit is None else {"speed_max_nan_pair_fraction": limit}
+        if stops:
+            with pytest.raises(RuntimeError):
+                new.count_unmeasurable_pairs(results, config)
+        else:
+            assert new.count_unmeasurable_pairs(results, config) == (100, n_nan)
+
+    def test_nothing_measured_does_not_stop(self):
+        assert new.count_unmeasurable_pairs([], {}) == (0, 0)
+        assert new.count_unmeasurable_pairs([(np.array([], dtype=int), np.array([]), np.array([]), 300.0, 0.0, np.array([]))], {}) == (0, 0)
+
+    @pytest.mark.parametrize("value, expected", [(None, 0.05), (0, 0.0), (0.2, 0.2), (1, 1.0), ("0.1", 0.1)])
+    def test_the_key_and_its_default(self, value, expected):
+        assert new.get_speed_max_nan_pair_fraction({}) == 0.05                 # key missing
+        assert new.get_speed_max_nan_pair_fraction({"speed_max_nan_pair_fraction": value}) == expected
+
+    @pytest.mark.parametrize("value", [-0.1, 1.5, 5, "abc"])
+    def test_a_value_outside_0_1_is_an_error_at_the_start_of_the_step(self, row_pixel_dir, value):
+        config = dict(make_config(row_pixel_dir, "wv", with_row_track=True), speed_max_nan_pair_fraction=value)
+        with pytest.raises(ValueError):
+            new.movement_speed(config)
+
+    def test_the_dense_step_stops_above_the_limit_and_records_the_count_below_it(self, row_pixel_dir):
+        with pytest.raises(RuntimeError, match="11 of 29"):
+            new.movement_speed(make_config(row_pixel_dir, "wd1", with_row_track=True))              # default 5 %
+        config = dict(make_config(row_pixel_dir, "wd2", with_row_track=True), speed_max_nan_pair_fraction=0.5)
+        ds = xr.open_dataset(new.movement_speed(config), decode_times=False, mask_and_scale=False)
+        assert ds.attrs["speed_pairs_measured"] == 29 and ds.attrs["speed_pairs_without_movement"] == 11
+        speed = ds["movement_speed"].values
+        np.testing.assert_allclose(speed[1, :11], 10.0, rtol=1e-5)                                  # the other tracks are measured as before
+        assert np.all(np.isnan(speed[3]))                                                           # the row track has no movement
 
 
 class TestLagForSpeed:

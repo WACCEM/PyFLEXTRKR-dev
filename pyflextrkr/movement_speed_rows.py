@@ -21,7 +21,8 @@ import dask
 import numpy as np
 
 from pyflextrkr.ft_utilities import subset_files_timerange
-from pyflextrkr.movement_speed import filter_track_movement, movement_attrs, movement_entries, movement_of_feature_fft
+from pyflextrkr.movement_speed import (count_unmeasurable_pairs, filter_track_movement, get_speed_max_nan_pair_fraction, movement_attrs,
+                                       movement_entries, movement_of_feature_fft)
 from pyflextrkr.rowstats import TableBuilder, read_tables, write_rows
 
 # The movement variables, in the order of the dense step
@@ -62,6 +63,7 @@ def movement_speed_rows(
     run_parallel = config["run_parallel"]
     lag = config["lag_for_speed"]
     max_speed_thresh = config["max_speed_thresh"]
+    get_speed_max_nan_pair_fraction(config)         # a value outside 0-1 stops the step now, not after the pairs were computed
     logger = logging.getLogger(__name__)
     logger.info('Calculating movement speed using pixel-level tracked feature (row tables)')
 
@@ -111,6 +113,9 @@ def movement_speed_rows(
     else:
         sys.exit('Valid parallelization flag not provided')
 
+    # Feature pairs without a measurable movement (NaN lag): counted, recorded in the output, the step stops above the limit
+    n_pairs_measured, n_pairs_nan = count_unmeasurable_pairs(final_result, config)
+
     # Movement of the measured tracks of every file pair -> flat arrays aligned to the track times
     movement = {name: np.full(nentries, np.nan, dtype=np.float32) for name in MOVEMENT_NAMES}
     entries = movement_entries(final_result, stats_start_basetime, ntimes, lag)
@@ -140,6 +145,8 @@ def movement_speed_rows(
         builder.add_entry_var(name, movement[name], attrs[name], fill=np.nan)
     builder.global_attrs["Created_on"] = time.ctime(time.time())
     builder.global_attrs["max_speed_thresh"] = max_speed_thresh
+    builder.global_attrs["speed_pairs_measured"] = n_pairs_measured
+    builder.global_attrs["speed_pairs_without_movement"] = n_pairs_nan
     logger.info(f"Writing {statistics_outfolder}")
     if os.path.isdir(statistics_outfolder):
         shutil.rmtree(statistics_outfolder)

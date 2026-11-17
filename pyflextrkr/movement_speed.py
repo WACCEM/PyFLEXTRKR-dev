@@ -56,6 +56,7 @@ def movement_speed(
     area_method = config.get("area_method", "fixed")
     lag = config["lag_for_speed"]
     max_speed_thresh = config["max_speed_thresh"]
+    get_speed_max_nan_pair_fraction(config)         # a value outside 0-1 stops the step now, not after the pairs were computed
 
     logger = logging.getLogger(__name__)
     logger.info('Calculating movement speed using pixel-level tracked feature')
@@ -131,6 +132,9 @@ def movement_speed(
     else:
         sys.exit('Valid parallelization flag not provided')
 
+    # Feature pairs without a measurable movement (NaN lag): counted, recorded in the output, the step stops above the limit
+    n_pairs_measured, n_pairs_nan = count_unmeasurable_pairs(final_result, config)
+
     # Movement of the measured tracks of every file pair -> [tracks, times] arrays aligned to the track times.
     # (Only the few hundred tracks that are measured in a pair are kept, never an array over all pairs and tracks.)
     tracks_movement = align_movement_to_tracks(final_result, stats_start_basetime, ntimes, lag)
@@ -158,6 +162,8 @@ def movement_speed(
     # Update global attributes
     ds_vars_filt.attrs["Created_on"] = time.ctime(time.time())
     ds_vars_filt.attrs["max_speed_thresh"] = max_speed_thresh
+    ds_vars_filt.attrs["speed_pairs_measured"] = n_pairs_measured
+    ds_vars_filt.attrs["speed_pairs_without_movement"] = n_pairs_nan
 
     # Set encoding/compression for the new variables
     comp = dict(zlib=True)
@@ -183,7 +189,9 @@ def movement_of_feature_fft(
     Calculate movement of tracked features.
 
     Only the tracks that have at least min_size_thresh_for_speed pixels in both files are measured (a few hundred
-    of the tracks of a month); the other tracks have NaN.
+    of the tracks of a month); the other tracks have NaN. A measured track whose bounding box is empty (it occupies a single
+    row or column of the grid in both files) has NaN as well, it is logged, and count_unmeasurable_pairs counts it (with
+    sparse=True such a track is in track_index and has a NaN lag).
 
     Args:
         filepairs: tuple
@@ -321,12 +329,30 @@ def movement_of_feature_fft(
 
         # Flip the second image, do an FFT convolution
         result = fftconvolve(masked_field_1, masked_field_2[::-1, ::-1], mode='same')
+
+        # An empty correlation map (a track that occupies a single row or column of the grid in both files has a bounding box
+        # without a row or column) has no peak: the movement can not be measured. The lags keep their NaN (the value of every
+        # track that is not measured), the track is logged and counted by count_unmeasurable_pairs, and the next track follows.
+        # (Before this check np.quantile of the empty map stopped the whole step with an IndexError.)
+        if result.size == 0:
+            logger.warning(f"No movement measurable for track {track_number} (empty bounding box of the mask): "
+                           f"{os.path.basename(filepairs[0])} -> {os.path.basename(filepairs[1])}")
+            continue
+
         # Get the index with max value (highest correlation)
         # then reshape it to 2D to get x, y index
 
         # ALTERNATIVE No. 1
-        y_step, x_step = np.apply_along_axis(np.mean, 1,
-            np.asarray(np.where(result>np.quantile(result, .995)))).round(0).astype('int')
+        # (the same arithmetic as always; only the pixels above the quantile are looked at first, to log the case below)
+        peak = np.where(result>np.quantile(result, .995))
+        if peak[0].size == 0:
+            # No pixel is strictly above the 99.5 % quantile (the largest values of the map are tied, e.g. a constant map, or a plateau
+            # at the maximum for a field that is constant over blocks of pixels): the mean of the empty selection is NaN and the cast
+            # to int makes a huge number, so the lag is huge and the speed is removed by max_speed_thresh and interpolated. The
+            # values are kept as they were (completed runs are unchanged); the case is only logged.
+            logger.warning(f"No pixel above the 99.5 % quantile of the correlation map for track {track_number} (tied maximum), "
+                           f"the lag is not valid: {os.path.basename(filepairs[0])} -> {os.path.basename(filepairs[1])}")
+        y_step, x_step = np.apply_along_axis(np.mean, 1, np.asarray(peak)).round(0).astype('int')
 
         y_dim, x_dim = np.shape(masked_field_1)
         # Get the relative position from the center of the image
@@ -427,6 +453,62 @@ def get_bounding_box_for_fft(in1, in2, track_number):
     xmin = min(cmin1, cmin2)
     xmax = max(cmax1, cmax2)
     return ymin, ymax, xmin, xmax
+
+def get_speed_max_nan_pair_fraction(config):
+    """
+    Largest share of the measured feature pairs that may have no measurable movement (config key speed_max_nan_pair_fraction).
+
+    Args:
+        config: dictionary
+            Config parameters. speed_max_nan_pair_fraction: float between 0 and 1; 0: the step stops if any pair has no
+            measurable movement, 1: it never stops. Default (key missing or null): 0.05.
+
+    Returns:
+        fraction: float
+            The limit, between 0 and 1. A value outside that range raises a ValueError.
+    """
+    value = config.get("speed_max_nan_pair_fraction", None)
+    if value is None:
+        return 0.05
+    fraction = float(value)
+    if not 0.0 <= fraction <= 1.0:
+        raise ValueError(f"speed_max_nan_pair_fraction must be between 0 and 1, it is {value}")
+    return fraction
+
+
+def count_unmeasurable_pairs(results, config):
+    """
+    Count the feature pairs without a measurable movement and stop the step if there are too many.
+
+    A feature pair (one track in two pixel files) was measured if the track is in the result of the file pair
+    (movement_of_feature_fft with sparse=True) and has no movement if its lag is NaN (empty bounding box, see there). A few such
+    pairs are a corner case; a large share means that the pixel files or the precipitation field are not consistent.
+
+    Args:
+        results: list of tuples
+            One per file pair: (track_index, y_lag, x_lag, time_lag, base_time, pixel_length), movement_of_feature_fft with sparse=True.
+        config: dictionary
+            Config parameters (speed_max_nan_pair_fraction, see get_speed_max_nan_pair_fraction).
+
+    Returns:
+        n_measured: int
+            Number of feature pairs that were measured.
+        n_nan: int
+            Number of them without a measurable movement.
+    """
+    logger = logging.getLogger(__name__)
+    limit = get_speed_max_nan_pair_fraction(config)
+    n_measured = int(sum(len(r[0]) for r in results))
+    n_nan = int(sum(np.count_nonzero(np.isnan(np.asarray(r[1], dtype=float))) for r in results))
+    share = n_nan / n_measured if n_measured > 0 else 0.0
+    logger.info(f"Feature pairs measured: {n_measured:,}; without a measurable movement: {n_nan:,} ({100 * share:.4f} %), "
+                f"limit speed_max_nan_pair_fraction: {limit}")
+    if n_nan > limit * n_measured:
+        raise RuntimeError(f"{n_nan:,} of {n_measured:,} measured feature pairs ({100 * share:.2f} %) have no measurable movement, "
+                           f"more than speed_max_nan_pair_fraction = {limit}: the pixel files or the precipitation field are "
+                           f"inconsistent (tracks that occupy a single row or column of the grid?); raise the limit only if this is expected")
+    return n_measured, n_nan
+
 
 def offset_to_speed(x, y, time_lag):
     """
