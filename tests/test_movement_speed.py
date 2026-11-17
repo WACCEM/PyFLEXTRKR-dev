@@ -240,11 +240,13 @@ def texture(rng, n):
     return rng.uniform(5, 60, (n, n))
 
 
-def write_pixel_files(path, with_row_track=False):
+def write_pixel_files(path, with_row_track=False, with_tied_track=False):
     """12 files with three tracks: 1 (8x8, starts at file 2, +2 px east per step, one jump of 6 px), 2 (8x8, 1 px north per
     step, all files), 3 (3x3, too small to be measured). Pixel track number = track index + 1.
     with_row_track=True (default False) adds track 4: 20 pixels in ONE row of the grid in all files (big enough to be measured, but
-    its bounding box has no row: the cross-correlation is empty and no movement can be measured)."""
+    its bounding box has no row: the cross-correlation is empty and no movement can be measured).
+    with_tied_track=True (default False) adds track 4 as a 5x5 box (25 pixels) in all files, rain 0 except the centre pixel (even files) or two
+    equal pixels on both sides of the centre (odd files): the cross-correlation has two equal maxima, no pixel is above its 99.5 % quantile (tied maximum)."""
     rng = np.random.default_rng(10)
     tex = {1: texture(rng, 8), 2: texture(rng, 8), 3: texture(rng, 3)}
     tex4 = np.random.default_rng(12).uniform(5, 60, 20)
@@ -265,6 +267,13 @@ def write_pixel_files(path, with_row_track=False):
         if with_row_track:
             track[70, 20:40] = 4
             field[70, 20:40] = tex4
+        if with_tied_track:
+            track[70:75, 20:25] = 4
+            field[70:75, 20:25] = 0.0
+            if i % 2 == 0:
+                field[72, 22] = 20.0                    # the centre of the box
+            else:
+                field[72, 21] = field[72, 23] = 20.0    # two pixels at the same distance from the centre: two equal maxima inside the 'same' window
         t = BASETIME0 + i * DT
         stamp = f"20250502_{19 + (5 * i) // 60:02d}{(5 * i) % 60:02d}00"
         xr.Dataset(
@@ -320,6 +329,15 @@ def row_pixel_dir(tmp_path_factory):
     root = tmp_path_factory.mktemp("speed_row")
     os.makedirs(root / "pixel")
     write_pixel_files(str(root / "pixel"), with_row_track=True)
+    return str(root)
+
+
+@pytest.fixture(scope="module")
+def tied_pixel_dir(tmp_path_factory):
+    """Synthetic pixel files with the 4th track whose cross-correlation has a tied maximum."""
+    root = tmp_path_factory.mktemp("speed_tied")
+    os.makedirs(root / "pixel")
+    write_pixel_files(str(root / "pixel"), with_tied_track=True)
     return str(root)
 
 
@@ -428,9 +446,9 @@ class TestTrackWithoutMeasurableMovement:
         assert_same(y3, ref.movement_of_feature_fft(self.pairs(pixel_dir, 3), 3, config3)[0][[0, 1]])
         assert "No movement measurable for track 3" in caplog.text
 
-    def test_a_tied_maximum_keeps_the_old_values_and_is_logged(self, tmp_path, caplog):
-        """No pixel above the 99.5 % quantile (here a field of zeros, a constant map): not a crash, and the values are not changed
-        (a huge lag from the cast of NaN to int, as in the frozen reference), only logged."""
+    def test_a_constant_map_gives_nan_and_is_logged(self, tmp_path, caplog):
+        """No pixel above the 99.5 % quantile because the map is constant (rain 0 in the mask): NaN lags and a log line. The frozen
+        reference gives a huge lag here (the cast of NaN to int), the documented difference."""
         files = []
         for i in range(2):
             track = np.zeros((NY, NX), dtype=np.int32)
@@ -445,12 +463,37 @@ class TestTrackWithoutMeasurableMovement:
                   "min_size_thresh_for_speed": 20, "pixel_radius": 3.0}
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")                                   # numpy: mean of empty slice, invalid value in cast
-            new_result = new.movement_of_feature_fft(tuple(files), 1, config)
             old_result = ref.movement_of_feature_fft(tuple(files), 1, config)
-        for a, b in zip(new_result, old_result):
-            assert_same(a, b)
-        assert abs(new_result[0][0]) > 1e15                                   # the huge lag that max_speed_thresh removes
-        assert "No pixel above the 99.5 % quantile" in caplog.text
+        new_result = new.movement_of_feature_fft(tuple(files), 1, config)
+        assert np.isnan(new_result[0][0]) and np.isnan(new_result[1][0])
+        assert abs(old_result[0][0]) > 1e15                                   # the huge lag of the old code
+        assert "tied maximum" in caplog.text
+        sparse = new.movement_of_feature_fft(tuple(files), 1, config, sparse=True)
+        assert_same(sparse[0], [0])                                           # measured, with a NaN lag
+        assert new.count_unmeasurable_pairs([sparse], dict(config, speed_max_nan_pair_fraction=1)) == (1, 1)
+
+    def test_a_plateau_maximum_gives_nan_and_the_other_tracks_are_unchanged(self, tied_pixel_dir, pixel_dir, caplog):
+        """Rain only in one pixel (file 1) and two equal pixels (file 2): two equal maxima of the cross-correlation, no pixel above the
+        99.5 % quantile although the map is not constant. The track gets NaN lags, the other tracks of the pair are what the same pair
+        gives without it."""
+        config4, config3 = make_config(tied_pixel_dir, "wt", with_row_track=True), make_config(pixel_dir, "wt3")
+        track, y, x, _, _, _ = new.movement_of_feature_fft(self.pairs(tied_pixel_dir, 3), 4, config4, sparse=True)
+        assert_same(track, [0, 1, 3])
+        assert np.isnan(y[2]) and np.isnan(x[2])
+        track3, y3, x3, _, _, _ = new.movement_of_feature_fft(self.pairs(pixel_dir, 3), 3, config3, sparse=True)
+        assert_same(y[:2], y3)
+        assert_same(x[:2], x3)
+        assert "No movement measurable for track 3 (no pixel above the 99.5 %" in caplog.text
+
+    def test_the_dense_step_counts_the_tied_pairs(self, tied_pixel_dir):
+        with pytest.raises(RuntimeError, match="11 of 29"):
+            new.movement_speed(make_config(tied_pixel_dir, "wtd1", with_row_track=True))             # default 5 %
+        config = dict(make_config(tied_pixel_dir, "wtd2", with_row_track=True), speed_max_nan_pair_fraction=0.5)
+        ds = xr.open_dataset(new.movement_speed(config), decode_times=False, mask_and_scale=False)
+        assert ds.attrs["speed_pairs_measured"] == 29 and ds.attrs["speed_pairs_without_movement"] == 11
+        speed, theta = ds["movement_speed"].values, ds["movement_theta"].values
+        np.testing.assert_allclose(speed[1, :11], 10.0, rtol=1e-5)                                  # the other tracks are measured as before
+        assert np.all(np.isnan(speed[3])) and np.all(np.isnan(theta[3]))                            # no speed, and no invented 45 degrees
 
     def test_count_and_limit(self, row_pixel_dir):
         config = make_config(row_pixel_dir, "wc", with_row_track=True)

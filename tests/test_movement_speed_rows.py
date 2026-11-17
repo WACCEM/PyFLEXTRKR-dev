@@ -11,7 +11,7 @@ import pytest
 from pyflextrkr import movement_speed as dense_step
 from pyflextrkr.movement_speed_rows import MOVEMENT_NAMES, movement_speed_rows
 from pyflextrkr.rowstats import dense_to_rows, read_tables, table_differences, write_rows
-from test_movement_speed import make_config, pixel_dir, row_pixel_dir, write_pixel_files  # noqa: F401  (pixel_dir, row_pixel_dir are fixtures)
+from test_movement_speed import make_config, pixel_dir, row_pixel_dir, tied_pixel_dir, write_pixel_files  # noqa: F401  (the *_dir are fixtures)
 
 DATES = "20250502.1900_20250502.2000"
 
@@ -78,6 +78,14 @@ def test_a_track_without_measurable_movement_is_counted_and_the_rows_equal_the_d
     assert table_differences(dense, rows) == []
     assert rows.meta["global_attrs"]["speed_pairs_measured"] == 29 and rows.meta["global_attrs"]["speed_pairs_without_movement"] == 11
     assert np.isfinite(rows.entries["movement_speed"]).sum() == 18
+
+
+def test_tied_pairs_are_nan_counted_and_the_rows_equal_the_dense_step(tied_pixel_dir):
+    dense, rows = run_both(tied_pixel_dir, "rows_g", with_row_track=True, speed_max_nan_pair_fraction=0.5)
+    assert table_differences(dense, rows) == []
+    assert rows.meta["global_attrs"]["speed_pairs_measured"] == 29 and rows.meta["global_attrs"]["speed_pairs_without_movement"] == 11
+    assert np.isfinite(rows.entries["movement_speed"]).sum() == 18
+    assert np.isnan(rows.entries["movement_theta"][rows.offsets[3]:rows.offsets[4]]).all()
 
 
 def test_the_rows_step_stops_above_the_limit_of_pairs_without_movement(row_pixel_dir):

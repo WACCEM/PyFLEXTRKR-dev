@@ -204,7 +204,8 @@ track_field_for_speed: precipitation
 min_size_thresh_for_speed: 20 # [km] Min PF major axis length to calculate movement
 max_speed_thresh: 50  # [m/s]
 speed_max_nan_pair_fraction: 0.05  # [fraction 0-1] largest share of the measured feature pairs that may have NO measurable movement before the speed step stops with an error.
-                                   # A pair has none when the track occupies a single row or column of the grid in both pixel files (empty bounding box: no cross-correlation peak).
+                                   # A pair has none when the track occupies a single row or column of the grid in both pixel files (empty bounding box), or when the largest values of the
+                                   # cross-correlation map are tied (no pixel above its 99.5 % quantile, e.g. a model field that is constant over blocks of pixels): no peak position.
                                    # Such pairs get NaN movement (like tracks that are too small), are logged and counted (output attributes speed_pairs_without_movement and
                                    # speed_pairs_measured); a few are a corner case, a large share means the pixel files are inconsistent. 0: stop if any pair has none; 1: never stop.
                                    # Default (key absent or null): 0.05
