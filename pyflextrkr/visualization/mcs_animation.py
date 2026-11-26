@@ -55,6 +55,13 @@ DEFAULTS = dict(
     track_halo_color=None, track_halo_width=None, track_halo_alpha=None,
     show_pfdiam=None,                                     # False: no PF diameter circles on the second panel (and not in its legend)
     skip_empty=None,                                      # True: no frame for times without a tracked MCS
+    # Colors of the second field below its first and at / above its last level (None: the colors of the end intervals); below the
+    # first level nothing is drawn on the map, so oob_color_l is the lower arrow of the colorbar
+    oob_color_l=None, oob_color_h=None,
+    # Color levels of the second field (None: those of the product; the first level is the plotting threshold), how pixels without
+    # Tb are drawn (None: not drawn; 'warm': like the warmest Tb; or a color), and the MCS outlines (None: a color per track on
+    # 1 panel and the width of the product): color, width in km, transparency (only with a color)
+    var2_levels=None, tb_nan_color=None, perim_color=None, perim_thick=None, perim_alpha=None,
     cbar_thickness=None, cbar_spacing=None,               # how thin the colorbars are; the gap between the 2 colorbars of a 1-panel map
     # What to run
     run_plotting=True,                                    # False: use the PNG files that exist
@@ -174,6 +181,13 @@ def plot_options(p):
         track_halo_alpha=p['track_halo_alpha'],
         show_pfdiam=p['show_pfdiam'] if two_panels else None,
         skip_empty=p['skip_empty'],
+        var2_levels=None if p['data_type'] == 'tb' or p['var2_levels'] is None else list(p['var2_levels']),
+        tb_nan_color=p['tb_nan_color'],
+        oob_color_l=None if p['data_type'] == 'tb' else p['oob_color_l'],
+        oob_color_h=None if p['data_type'] == 'tb' else p['oob_color_h'],
+        perim_color=p['perim_color'],
+        perim_thick=p['perim_thick'],
+        perim_alpha=p['perim_alpha'],
         cbar_thickness=p['cbar_thickness'],
         cbar_spacing=p['cbar_spacing'],
         # the layout of 2 panels (a 1-panel map does not use it)
