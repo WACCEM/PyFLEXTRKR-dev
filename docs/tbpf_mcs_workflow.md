@@ -364,7 +364,7 @@ time_format: yyyymoddhh
 | `src_name`, `dst_name` | the names of the grid files | names of the grids in the name of the map |
 | `default_method`, and `method` of a variable | `conserve` | an algorithm of `ncremap -a`. OLR and precipitation are fluxes: keep `conserve` for them |
 | `variables` | required | `out` (name in the remapped files, the `olr_varname` / `pcp_varname` of the config), `expr` (a raw variable or a sum), `scale_factor`, `add_offset`, optional `method`, `units`, `long_name`, `mask_all_zero` (a field of zeros is missing: the first output of a run that starts from rest) |
-| `output_hours` | `1` | hours per file. One file per hour gives idfeature the most files to work on at the same time, for one inode per hour. Months that are stitched need 1 (the file of the day of the seam would belong to two months; the generator refuses other values) |
+| `output_hours` | `1` | hours per file. One file per hour gives idfeature the most files to work on at the same time, for one inode per hour. Months that are stitched need 1 (the file of the day of the seam would belong to two months; the generator refuses other values). idfeature reads a whole file in every worker: 24 hours at 0.1 degree did not fit with 128 workers per node (below) |
 | `pack` | `int32` | `int32`, `int16` or `float32` in the files; a value that does not fit stops the step, nothing is clipped |
 | `deflate` | `1` | compression level |
 | `workers`, `threads` | `auto`, `1` | processes (one per input file; auto: from the cores and the memory of the node), threads of one `ncremap` |
@@ -403,6 +403,9 @@ What the step checks and does:
 
 A whole month (September 2019, 721 hours, 31 raw files, 145 GB read, 31 processes) takes 63 s of remapping, 1.4 min for the step with the check of the input times.
 One process needs about 28 s for a day (19 s `ncremap`, 7 s compression and writing) and 6.2 GB of memory for `ncremap`. The choices make little difference: the step is short compared with idfeature. The defaults are the simple ones.
+The next step, idfeature, on two days of these files (48 hours, 128 workers, one node): `int32` 180 s and 137 s (the first and the last run of the test: the spread of the measurement), `int16` 151 s, `float32` 145 s, so the
+packing makes no measurable difference there. With `output_hours: 24` idfeature **failed** (`KilledWorker`): the 3.7 GB of memory of a worker are not enough for a file of 24 hours. Keep 1 for grids of this size, or use fewer workers.
+
 The values in the files are those of the weights applied with numpy to the raw fields, within half a scale factor, and the area means before and after agree (OLR 1e-8, precipitation 3e-5 relative).
 
 ## Reading the outputs

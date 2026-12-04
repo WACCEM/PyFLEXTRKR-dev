@@ -94,7 +94,7 @@ remap:
   variables:                                              # out: name in the remapped files; expr: a raw variable or a sum of them; method: if not the default one
     - {out: FLUT, expr: FLUT, scale_factor: 0.01, add_offset: 0.0, mask_all_zero: True}    # W/m2; mask_all_zero: the first output of a run that starts from rest is missing
     - {out: PRECT, expr: PRECC+PRECL, scale_factor: 1.0e-10, add_offset: 0.0}              # m/s (1.0e-10 m/s = 0.00036 mm/h)
-  output_hours: 1                                         # hours per file: 1 (required for months that are stitched) ... 24
+  output_hours: 1                                         # hours per file: 1 (required for months that are stitched) ... 24; idfeature loads a whole file per worker, 24 is too much for 128 workers at 0.1 degree
   pack: int32                                             # int32, int16 (needs larger scale factors: 1.0e-10 m/s would end at 12 mm/h) or float32
   deflate: 1                                              # compression level
   workers: auto                                           # processes (auto: from the cores and the memory of the node)
