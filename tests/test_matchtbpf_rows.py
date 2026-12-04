@@ -14,7 +14,7 @@ import xarray as xr
 from pyflextrkr.identifymcs import identifymcs_tb
 from pyflextrkr.identifymcs_tb_rows import identifymcs_tb_rows
 from pyflextrkr.matchtbpf_driver import match_tbpf_tracks
-from pyflextrkr.matchtbpf_rows import match_tbpf_tracks_rows
+from pyflextrkr.matchtbpf_rows import match_tbpf_tracks_rows, pbc_periods
 from pyflextrkr.rowstats import RowStats, dense_to_rows, read_tables, rows_to_dense, table_differences
 from synthetic_tbpf import (ENDDATE, NMAXPF, STARTDATE, T0, assert_same_dense, fake_matchtbpf_singlefile, random_tb_sparse_file, tb_config,
                             write_cloudid_files)
@@ -37,7 +37,7 @@ def prepare(tmp_path, seed, **overrides):
         config: dictionary
     """
     stats, tracking = tmp_path / "stats", tmp_path / "tracking"
-    stats.mkdir()
+    stats.mkdir(parents=True)
     tracking.mkdir()
     random_tb_sparse_file(str(stats), seed, ntracks=90, crowd=4)
     config = tb_config(str(stats) + "/", feature_type="tb_pf", tracking_outpath=str(tracking) + "/", cloudid_filebase="cloudid_",
@@ -91,9 +91,20 @@ def test_the_periodic_boundary_adjustment_gives_the_dense_values(tmp_path, monke
     config = prepare(tmp_path, seed, pbc_direction="x")
     dense_file, dense, rows = run_both(config, monkeypatch)
     assert table_differences(dense, rows) == []
-    # The adjustment did something: the stand-in makes longitudes inside +-180 degrees, so values beyond them were adjusted
-    lon = np.concatenate([rows.entries[f"pf_lon__{j}"] for j in range(NMAXPF)])
-    assert np.nanmax(np.abs(lon)) > 180.0
+    # Every PF longitude is within half a period of the mean longitude of its cloud; the latitudes (not periodic) are not moved
+    raw_config = prepare(tmp_path / "raw", seed, pbc_direction="none")
+    _, _, raw = run_both(raw_config, monkeypatch)
+    period = pbc_periods(f"{config['tracking_outpath']}{sorted(os.listdir(config['tracking_outpath']))[0]}", "x")["lon"]
+    moved = 0
+    for j in range(NMAXPF):
+        lon, before = rows.entries[f"pf_lon__{j}"], raw.entries[f"pf_lon__{j}"]
+        ok = np.isfinite(lon) & np.isfinite(rows.entries["meanlon"])
+        assert np.all(np.abs(lon - rows.entries["meanlon"])[ok] <= period / 2 + 1e-3)
+        shift = (lon - before)[ok] / period
+        np.testing.assert_allclose(shift, np.round(shift), atol=1e-4)
+        moved += np.count_nonzero(np.round(shift))
+        assert np.array_equal(rows.entries[f"pf_lat__{j}"], raw.entries[f"pf_lat__{j}"], equal_nan=True)
+    assert moved > 0
 
 
 def test_the_slots_of_the_merge_and_split_clouds_are_passed_in_full_width(tmp_path, monkeypatch):

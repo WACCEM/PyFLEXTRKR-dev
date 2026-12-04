@@ -22,35 +22,37 @@ import dask
 import numpy as np
 import xarray as xr
 
+from pyflextrkr.ftfunctions import anchor_to_reference, fill_reference_gaps, periodic_domain_size
 from pyflextrkr.ft_utilities import match_pairs_to_files, subset_files_timerange
 from pyflextrkr.regionprops_rows import fragment_slots
 from pyflextrkr.rowstats import FRAGMENT_KINDS, TableBuilder, read_tables, write_rows
-from pyflextrkr.trackstats_driver import adjust_position_continuous_simple
 
 
-def pbc_thresholds(first_cloudid_file, pbc_max_domain_fraction):
+def pbc_periods(first_cloudid_file, pbc_direction):
     """
-    The jump of a longitude / latitude between two times above which a position crossed the periodic boundary: the fraction
-    pbc_max_domain_fraction of the domain size, as trackstats_driver and matchtbpf_driver calculate it.
+    The period of the longitude and of the latitude in the periodic directions: the number of cells times the cell size.
 
     Args:
         first_cloudid_file: string
             Cloudid file (its longitude and latitude give the size of the domain).
-        pbc_max_domain_fraction: float
-            Fraction of the domain (config pbc_max_domain_fraction).
+        pbc_direction: string
+            Config pbc_direction: 'x', 'y', 'both' or 'none'.
 
     Returns:
-        thresh_lon, thresh_lat: float, float
-            Thresholds in degrees.
+        periods: dictionary
+            {'lon': period, 'lat': period} in degrees, only the periodic directions ('lon' for x, 'lat' for y).
     """
     with xr.open_dataset(first_cloudid_file) as dspix:
         lon2d, lat2d = dspix["longitude"].values, dspix["latitude"].values
-    # Number of columns / rows and the median grid spacing along the first row / column
-    nx = lon2d.shape[1] if lon2d.ndim == 2 else len(lon2d)
-    ny = lat2d.shape[0] if lat2d.ndim == 2 else len(lat2d)
-    dx = float(np.abs(np.median(np.diff(lon2d[0, :] if lon2d.ndim == 2 else lon2d))))
-    dy = float(np.abs(np.median(np.diff(lat2d[:, 0] if lat2d.ndim == 2 else lat2d))))
-    return pbc_max_domain_fraction * nx * dx, pbc_max_domain_fraction * ny * dy
+    # The coordinates along the first row / column
+    lon = lon2d[0, :] if lon2d.ndim == 2 else lon2d
+    lat = lat2d[:, 0] if lat2d.ndim == 2 else lat2d
+    periods = {}
+    if pbc_direction in ("x", "both"):
+        periods["lon"] = periodic_domain_size(np.nanmin(lon), np.nanmax(lon), len(lon))
+    if pbc_direction in ("y", "both"):
+        periods["lat"] = periodic_domain_size(np.nanmin(lat), np.nanmax(lat), len(lat))
+    return periods
 
 
 def match_tbpf_tracks_rows(config):
@@ -84,7 +86,6 @@ def match_tbpf_tracks_rows(config):
     fillval = config["fillval"]
     match_pixel_dt_thresh = config["match_pixel_dt_thresh"]
     pbc_direction = config.get("pbc_direction", "none")
-    pbc_max_domain_fraction = config.get("pbc_max_domain_fraction", 0.5)
     # The function that calculates the PF statistics of one cloudid file depends on the feature type
     if "radar3d" in feature_type:
         from pyflextrkr.matchtbradar_func import matchtbpf_singlefile
@@ -116,15 +117,12 @@ def match_tbpf_tracks_rows(config):
             by_kind[kind] = (np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int32))
 
     #########################################################################
-    # Cloudid files, the entries of each of them, and the thresholds of the periodic boundary
+    # Cloudid files, the entries of each of them, and the periods of the periodic boundary
     #########################################################################
     infiles_info = subset_files_timerange(tracking_outpath, cloudid_filebase, config["start_basetime"], config["end_basetime"])
     cloudidfile_list, cloudidfile_basetime = infiles_info[0], infiles_info[1]
     nfiles = len(cloudidfile_list)
-    thresh_lon = thresh_lat = None
-    if pbc_direction != "none" and nfiles > 0:
-        thresh_lon, thresh_lat = pbc_thresholds(cloudidfile_list[0], pbc_max_domain_fraction)
-        logger.info(f"PBC adjustment thresholds: lon={thresh_lon:.4f} lat={thresh_lat:.4f} deg (pbc_direction={pbc_direction})")
+    periods = pbc_periods(cloudidfile_list[0], pbc_direction) if pbc_direction != "none" and nfiles > 0 else {}
     # The flat entries of each cloudid file (all entries are in one row of a [1, nentries] array: the index in it is the entry)
     file_pairs = match_pairs_to_files(ir_basetime[None, :], cloudidfile_basetime, match_pixel_dt_thresh)
 
@@ -175,24 +173,16 @@ def match_tbpf_tracks_rows(config):
                 raise ValueError(f"{name}: a result of {values.ndim} dimensions does not fit the variable")
 
     #########################################################################
-    # Periodic boundary: the longitude and latitude of every PF along every track must be continuous
+    # Periodic boundary: the longitude and latitude of every PF on the side of the mean position of its cloud
     #########################################################################
-    ntracks = len(tables.duration)
-    # Loop over the longitude and the latitude variables
-    for thresh, suffix in ((thresh_lon, "_lon"), (thresh_lat, "_lat")):
-        if thresh is None:
-            continue
-        names = [v for v in flat3 if suffix in v]
-        logger.info(f"Applying PBC {suffix} adjustment to: {names}")
-        # Loop over the variables, the tracks and the PF slots: unwrap the series of the valid entries of one track
+    # Every PF position is moved by whole periods to the side of the mean position of its cloud (meanlon, meanlat: continuous along the
+    # track, trackstats_driver), one value at a time: a gap in the series of a PF slot or a PF that swaps its slot has no effect
+    for coord, period in periods.items():
+        names = [v for v in flat3 if f"_{coord}" in v]
+        logger.info(f"Moving to the side of mean{coord} (period {period:.4f}): {names}")
+        reference = fill_reference_gaps(entries[f"mean{coord}"], offsets)[:, None]
         for name in names:
-            arr = flat3[name]
-            for itrack in range(ntracks):
-                sl = slice(offsets[itrack], offsets[itrack + 1])
-                for ipf in range(nmaxpf):
-                    series = arr[sl, ipf]
-                    if np.any(~np.isnan(series)):
-                        arr[sl, ipf], _ = adjust_position_continuous_simple(series, thresh, pbc_max_domain_fraction)
+            flat3[name] = anchor_to_reference(flat3[name], reference, period)
 
     #########################################################################
     # Assemble the row tables: the Tb tables and the PF statistics

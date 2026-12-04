@@ -545,9 +545,9 @@ def adjust_sparse_positions(data, indptr, thresh, pbc_max_domain_fraction):
         end = indptr[i + 1]
         if start >= end:
             continue  # No data for this track
+        # Every stored value is a position (the matrix has no entry where a track has no cloud): a value of exactly 0 is the equator, the
+        # Greenwich meridian or the origin of an idealized domain, a missing position is NaN
         track_values = data[start:end]
-        # Replace zeros with NaNs if necessary
-        track_values = np.where(track_values != 0, track_values, np.nan)
         # Adjust positions and collect adjustment flag
         adjusted_values, adjustment_made = adjust_position_continuous_simple(track_values, thresh, pbc_max_domain_fraction)
         # Update the data array in-place
@@ -559,6 +559,10 @@ def adjust_sparse_positions(data, indptr, thresh, pbc_max_domain_fraction):
 def adjust_position_continuous_simple(values, thresh, pbc_max_domain_fraction):
     """
     Adjust positions in a 1D array to ensure continuity across periodic boundaries.
+
+    Each value is compared with the last valid adjusted value before it, also across missing values (NaN), so that a crossing back during a
+    gap takes its offset back. (Before 2026-12 a value next to a NaN was not compared: the offset of an earlier crossing stayed on after
+    the gap, the next crossing added another one, and the positions were several domain sizes away.)
 
     Args:
         values: np.ndarray()
@@ -577,10 +581,13 @@ def adjust_position_continuous_simple(values, thresh, pbc_max_domain_fraction):
     adjusted_values = np.copy(values)
     adjustment_made = False  # Initialize adjustment flag
 
-    for i in range(1, len(values)):
-        if np.isnan(values[i]) or np.isnan(values[i - 1]):
+    last = None   # index of the last valid value
+    # Loop over the valid values: compare each with the one before it
+    for i in np.flatnonzero(~np.isnan(values)):
+        previous, last = last, i
+        if previous is None:
             continue
-        diff = adjusted_values[i] - adjusted_values[i - 1]
+        diff = adjusted_values[i] - adjusted_values[previous]
         if diff > thresh:
             adjusted_values[i:] -= thresh/pbc_max_domain_fraction
             adjustment_made = True  # Adjustment was made

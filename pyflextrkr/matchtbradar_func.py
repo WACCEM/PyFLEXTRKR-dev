@@ -8,7 +8,7 @@ from skimage.measure import regionprops
 from math import pi
 from scipy.stats import skew
 import warnings
-from pyflextrkr.ftfunctions import sort_renumber, get_cloud_boundary, circular_mean
+from pyflextrkr.ftfunctions import sort_renumber, get_cloud_boundary, circular_mean, periodic_domain_size
 from pyflextrkr.ft_utilities import subset_ds_geolimit, get_pixel_area
 
 def matchtbpf_singlefile(
@@ -1262,8 +1262,8 @@ def calc_cc_stats(
             # to cclon/cclat. Use domain width as correction size (not hardcoded 360°)
             # for robust support of both global and small idealized doubly-periodic domains.
             if roll_flag and xdim is not None:
-                _lon_domain = lon_max - lon_min
-                _lat_domain = lat_max - lat_min
+                _lon_domain = periodic_domain_size(lon_min, lon_max, xdim)
+                _lat_domain = periodic_domain_size(lat_min, lat_max, ydim)
                 for _arr, _ref, _domain in [
                     (cclon_centroid, cclon, _lon_domain),
                     (cclon_weightedcentroid, cclon, _lon_domain),
@@ -1615,8 +1615,8 @@ def calc_pf_stats(
             # relative to pflon/pflat. Use domain width as correction size (not hardcoded
             # 360°) for robust support of both global and small idealized doubly-periodic domains.
             if roll_flag and xdim is not None:
-                _lon_domain = lon_max - lon_min
-                _lat_domain = lat_max - lat_min
+                _lon_domain = periodic_domain_size(lon_min, lon_max, xdim)
+                _lat_domain = periodic_domain_size(lat_min, lat_max, ydim)
                 for _arr, _ref, _domain in [
                     (pflon_centroid, pflon, _lon_domain),
                     (pflon_weightedcentroid, pflon, _lon_domain),
