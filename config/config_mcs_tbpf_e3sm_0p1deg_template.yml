@@ -17,6 +17,7 @@
 robustmcs_definition: mcsmip
 
 # Processing steps (the generator switches the steps of each job: idfeature, tracksingle, gettracks in the track jobs, the others in the stats job)
+run_remap : False            # parallel (own processes): remap the raw model output to the tracking grid first, see the block `remap` below. Off: the input is remapped already
 run_idfeature : True         # parallel
 run_tracksingle : True       # parallel
 run_gettracks : True         # serial
@@ -79,6 +80,25 @@ landmask_y_dimname: lat
 landmask_x_coordname: lon
 landmask_y_coordname: lat
 landfrac_thresh: [0, 90]  # Define the range of fraction for land (depends on what value is land the landmask file)
+
+# Remapping of the raw model output to the grid of the tracking (run_remap, pyflextrkr/remap_driver.py; docs/tbpf_mcs_workflow.md, section "The remap step").
+# All the variables must be in the same raw files (the ne120 run of E3SMv3 has FLUT in h1 and PRECT in h2: not possible with this step). The paths are examples.
+# The remapped files are the input of idfeature: their folder, names and time format are clouddata_path, clouddata_subdir_format, databasename and time_format above.
+remap:
+  input_path: /pscratch/sd/f/feng045/E3SM/raw/            # folder of the raw files
+  input_pattern: "*.eam.h1.%Y-%m-%d-*.nc"                 # shell wildcards; %Y %m %d: only the files near the period are opened (which hours a file has is read from its time coordinate)
+  src_grid_file: /global/cfs/cdirs/e3sm/mapping/grids/ne120pg2_scrip_20221012.nc   # SCRIP file of the model grid (null: NCO infers the grid of lat-lon input; then set src_name)
+  dst_grid_file: /pscratch/sd/f/feng045/DYAMOND/maps/IMERG_landmask_180W-180E_60S-60N.nc   # the tracking grid: a file with 1-D lat and lon, or a SCRIP file
+  map_dir: /pscratch/sd/f/feng045/E3SM/maps/              # folder of the weights map_<source>_to_<destination>_<method>.nc: used if there, made if not
+  default_method: conserve                                # conserve (fluxes: OLR, precipitation), bilinear, neareststod, nco_con: an algorithm of ncremap -a
+  variables:                                              # out: name in the remapped files; expr: a raw variable or a sum of them; method: if not the default one
+    - {out: FLUT, expr: FLUT, scale_factor: 0.01, add_offset: 0.0, mask_all_zero: True}    # W/m2; mask_all_zero: the first output of a run that starts from rest is missing
+    - {out: PRECT, expr: PRECC+PRECL, scale_factor: 1.0e-10, add_offset: 0.0}              # m/s (1.0e-10 m/s = 0.00036 mm/h)
+  output_hours: 1                                         # hours per file: 1 (required for months that are stitched) ... 24
+  pack: int32                                             # int32, int16 (needs larger scale factors: 1.0e-10 m/s would end at 12 mm/h) or float32
+  deflate: 1                                              # compression level
+  workers: auto                                           # processes (auto: from the cores and the memory of the node)
+  tmp_dir: null                                           # temporary files (null: _tmp_remap in clouddata_path)
 
 # Input dataset structure
 pixel_radius:  10.0  # [km] Spatial resolution of the input data

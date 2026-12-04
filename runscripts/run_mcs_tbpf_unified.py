@@ -15,7 +15,8 @@ What replaces the other differences of the old scripts: the WRF preprocessing (r
 grid (run_regrid_mask) are optional steps; the remapping to HEALPix (run_remap_healpix) is an optional step; the year that run_mcs_tbpf_gpm.py
 added to the paths is clouddata_subdir_format (e.g. '%Y') and a root_path per year.
 
-Steps, each with its run_<step> flag: [preprocess] idfeature, tracksingle, gettracks, trackstats, identifymcs, matchpf, robustmcs, mapfeature,
+Steps, each with its run_<step> flag: [preprocess] [remap] (the model output remapped to the grid of the tracking with ncremap,
+pyflextrkr/remap_driver.py) idfeature, tracksingle, gettracks, trackstats, identifymcs, matchpf, robustmcs, mapfeature,
 speed, and the optional [dense_netcdf] (the dense netCDF file of the final statistics, from the row tables of stats_format: rows; on by default in
 the run that does the speed step, pyflextrkr/dense_netcdf_driver.py), [rainmap] (monthly maps of the total and the MCS precipitation), [trackpcp]
 (precipitation accumulated at every pixel of every MCS), [remap_healpix], [regrid_mask]. Every step runs through run_step (pyflextrkr/step_outputs.py): its wall time is logged (with
@@ -329,6 +330,12 @@ def main(argv=None):
     if config.get('run_preprocess', False):
         from pyflextrkr.preprocess_wrf_tb_rainrate import preprocess_wrf_tb_rainrate
         run_step('preprocess', config, state, fail_on_silent_exit('preprocess', preprocess_wrf_tb_rainrate))
+
+    # Step 0 - Optional: remap model output to the lat-lon grid of the tracking (before the Dask client: the step has its own processes and needs
+    # the memory of the node)
+    if config.get('run_remap', False):
+        from pyflextrkr.remap_driver import remap_driver
+        run_step('remap', config, state, fail_on_silent_exit('remap', remap_driver))
 
     # Parallel processing options: client stays None in serial; it is passed to run_step for the worker count and the Dask report
     client = start_dask_client(config, argv)

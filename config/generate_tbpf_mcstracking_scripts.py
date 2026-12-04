@@ -14,6 +14,9 @@ of all steps. For a chunk of several months:
                        then trackstats, identifymcs, matchpf, robustmcs, mapfeature and speed, the dense netCDF file of the final statistics
                        (dense_netcdf) and the optional rainmap and trackpcp over the whole chunk. The stitching is a few minutes inside this job, not a job of its own (a job costs a further queue wait).
 
+  weights              only if the template has the remap step (run_remap) and a weights file of its remap block does not exist yet: one job that makes the
+                       weights, before the track jobs, which remap the model output of their month themselves (pyflextrkr/remap_driver.py).
+
 Neighbouring months share the cloudid file of the seam instant, which both must include (--seam-offset-minutes: for input whose cloudid time is not
 the time in the name of the input file; the stitching command is run with --require-seams, so a missed seam stops the stats job instead of cutting
 tracks). Every job starts only after the jobs it needs finished without error (sbatch --dependency=afterok, --kill-on-invalid-dep=yes: if a track job
@@ -53,7 +56,7 @@ DEFAULT_PYTHON_ENV = '/global/common/software/m1867/python/pyflex26.3'
 # The steps of the jobs: the core steps of a track job and of a stats job, and the optional steps that the config template decides
 CORE_TRACK_STEPS = ('idfeature', 'tracksingle', 'gettracks')
 CORE_STATS_STEPS = ('trackstats', 'identifymcs', 'matchpf', 'robustmcs', 'mapfeature', 'speed')
-OPTIONAL_TRACK_STEPS = ('preprocess',)
+OPTIONAL_TRACK_STEPS = ('preprocess', 'remap')
 OPTIONAL_STATS_STEPS = ('dense_netcdf', 'rainmap', 'trackpcp', 'remap_healpix', 'regrid_mask')
 # CPUs (hardware threads) of a Dask worker: one core with its hyperthread for a worker of one thread (a Perlmutter CPU node has 256 of them)
 CPUS_PER_WORKER = 2
@@ -198,7 +201,7 @@ def run_flags(kind, text, overrides=None):
     """
     The run_<step> flags of a job.
 
-    A track job runs the core track steps (and preprocess if the template has it on), a stats job the core stats steps and the optional
+    A track job runs the core track steps (and preprocess and remap if the template has them on), a stats job the core stats steps and the optional
     steps that the template has on, the plain job of one month all the core steps and the optional steps of the template. The options
     --rainmap and --trackpcp replace the flag of the template for rainmap and trackpcp.
 
@@ -322,7 +325,7 @@ def check_template(text):
 
     Raises:
         SystemExit: a placeholder of the period is missing in startdate, enddate or tracking_path_name, the text is not a YAML mapping, or the robust MCS step is on and the robust MCS
-        definition (robustmcs_definition) or the keys of its definition are not there.
+        definition (robustmcs_definition) or the keys of its definition are not there, or the remap step is on and its block cannot be used.
     """
     config = yaml.safe_load(text)
     if not isinstance(config, dict):
@@ -339,6 +342,52 @@ def check_template(text):
             robustmcs_params(config)
         except ValueError as err:
             raise SystemExit(f"ERROR: {err}")
+    # The same for the remap block
+    remap_block(config)
+
+
+def remap_block(config):
+    """
+    The checked settings of the remap step of a config.
+
+    Args:
+        config: dictionary
+            Config mapping (the template or a filled config).
+
+    Returns:
+        settings: dictionary or None
+            Output of remap_driver.remap_settings; None if the step is off.
+
+    Raises:
+        SystemExit: the block cannot be used.
+    """
+    if not config.get('run_remap', False):
+        return None
+    sys.path.insert(0, REPO)
+    from pyflextrkr.remap_driver import remap_settings
+    try:
+        return remap_settings(config)
+    except ValueError as err:
+        raise SystemExit(f"ERROR: {err}")
+
+
+def missing_maps(config):
+    """
+    The weights files that the remap step of a config needs and that do not exist.
+
+    Args:
+        config: dictionary
+            Filled config mapping.
+
+    Returns:
+        paths: list of strings
+            [] if the step is off.
+    """
+    settings = remap_block(config)
+    if settings is None:
+        return []
+    from pyflextrkr.remap_driver import map_paths
+    return [p for p in map_paths(settings).values() if not os.path.exists(p)]
 
 
 def warn_if_folder_used(root, tracking_name):
@@ -468,7 +517,7 @@ def build_campaign(periods, config_template, output_dir, input_dir=None, root_pa
 
     Returns:
         jobs: list of dictionaries
-            In submission order: name, kind ('month': all steps of one period, 'track', 'stats'), script (path) and needs (names of the jobs it
+            In submission order: name, kind ('weights', 'month': all steps of one period, 'track', 'stats'), script (path) and needs (names of the jobs it
             waits for).
     """
     with open(config_template) as f:
@@ -488,7 +537,7 @@ def build_campaign(periods, config_template, output_dir, input_dir=None, root_pa
     env_lines = pin_code_lines(pin_code)
     jobs = []
 
-    def add_job(name, kind, config_text, needs=(), prelude='', wallclock=track_time, multinode=False):
+    def add_job(name, kind, config_text, needs=(), prelude='', wallclock=track_time, multinode=False, command=run_script_path):
         """Write the config and the slurm script of a job and add it to jobs."""
         config_path = os.path.join(output_dir, f"{config_base}_{name}.yml")
         # The step ledger of the job in a folder of its own
@@ -497,7 +546,7 @@ def build_campaign(periods, config_template, output_dir, input_dir=None, root_pa
         with open(config_path, 'w') as f:
             f.write(config_text)
         tokens = {'ACCOUNT': account, 'QOS': qos, 'JOB_NAME': name, 'WALLCLOCK': wallclock, 'MAIL_LINES': mail_lines,
-                  'PYTHON_ENV': python_env, 'ENV_LINES': env_lines, 'PRELUDE': prelude, 'RUN_SCRIPT': run_script_path, 'CONFIG': config_path,
+                  'PYTHON_ENV': python_env, 'ENV_LINES': env_lines, 'PRELUDE': prelude, 'RUN_SCRIPT': command, 'CONFIG': config_path,
                   'NODES': stats_nodes, 'WORKERS_PER_NODE': workers_per_node, 'WORKER_MEMORY': worker_memory,
                   'CPUS_PER_WORKER': CPUS_PER_WORKER}
         script_path = os.path.join(output_dir, f"slurm_{name}.sh")
@@ -505,6 +554,17 @@ def build_campaign(periods, config_template, output_dir, input_dir=None, root_pa
             f.write(slurm_script(stats_template if multinode else track_template, tokens))
         os.chmod(script_path, 0o755)
         jobs.append({'name': name, 'kind': kind, 'script': script_path, 'needs': list(needs), 'config': config_path})
+
+    # The weights of the remap step: a job of its own in front of the others, only if a file is missing (the months would all make it)
+    weights_needs = []
+    first_text = fill_config(template, periods[0], input_dir, root_path, {})
+    if missing_maps(yaml.safe_load(first_text)):
+        add_job('weights', 'weights', first_text, command='-m pyflextrkr.remap_driver make-weights')
+        weights_needs = ['weights']
+    remap = remap_block(yaml.safe_load(first_text))
+    if remap and remap['output_hours'] > 1 and any(len(g) > 1 for g in chunks_of(periods, chunk_size)):
+        raise SystemExit("ERROR: remap: output_hours must be 1 for periods that are stitched: the file of a day would have the hours after the end of a "
+                         "period, which belong to the next one (use --chunk-months 1 for longer files)")
 
     for group in chunks_of(periods, chunk_size):
         first, last = group[0], group[-1]
@@ -514,14 +574,14 @@ def build_campaign(periods, config_template, output_dir, input_dir=None, root_pa
             text = fill_config(template, first, input_dir, root_path, flags)
             folders = folders_of(text)
             warn_if_folder_used(folders['root'], folders['tracking_name'])
-            add_job(f"month{first['tag']}", 'month', text, wallclock=stats_time)
+            add_job(f"month{first['tag']}", 'month', text, needs=weights_needs, wallclock=stats_time)
             continue
         # Track jobs: idfeature, tracksingle and gettracks of every period, all at once
         for period in group:
             text = fill_config(template, period, input_dir, root_path, run_flags('track', template, overrides))
             folders = folders_of(text)
             warn_if_folder_used(folders['root'], folders['tracking_name'])
-            add_job(f"track{period['tag']}", 'track', text)
+            add_job(f"track{period['tag']}", 'track', text, needs=weights_needs)
         # Stats job: link and stitch the periods, then the other steps over the whole chunk; its tracking folder (the links) is a sibling of
         # the monthly folders
         tag = f"{first['tag']}_{last['tag']}"

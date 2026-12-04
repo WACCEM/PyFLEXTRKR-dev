@@ -42,13 +42,13 @@ SCHEMA = "tbpf_campaign_performance/1"
 # Colors: surface, ink (text), recessive grid
 SURFACE, INK, INK2, GRID = "#fcfcfb", "#0b0b0b", "#52514e", "#e4e3df"
 # The steps of the jobs: the track jobs, the stats job up to speed, the post-processing inside the stats job
-TRACK_STEPS = ("idfeature", "tracksingle", "gettracks")
+TRACK_STEPS = ("remap", "idfeature", "tracksingle", "gettracks")
 STATS_STEPS = ("trackstats", "identifymcs", "matchpf", "robustmcs", "mapfeature", "speed")
 POST_STEPS = ("dense_netcdf", "rainmap", "trackpcp")
 # The color of a step is the same in every figure: the categorical slots in their validated order (matchpf takes the slot of the regionprops step of
 # the CONUS figures), the robust MCS step a darker tint of the identifymcs slot (the serial MCS steps are one family), the setup neutral gray, the two
 # post-processing steps a teal ramp, the dense netCDF step (between speed and the rain maps) a violet that the validator passes against both neighbours
-STEP_COLOR = {"idfeature": "#2a78d6", "tracksingle": "#eb6834", "gettracks": "#1baf7a", "trackstats": "#eda100", "identifymcs": "#e87ba4",
+STEP_COLOR = {"remap": "#5c5a55", "idfeature": "#2a78d6", "tracksingle": "#eb6834", "gettracks": "#1baf7a", "trackstats": "#eda100", "identifymcs": "#e87ba4",
               "matchpf": "#008300", "robustmcs": "#b8457a", "mapfeature": "#6250d6", "speed": "#e34948", "setup": "#9a9993",
               "dense_netcdf": "#8e6bbf", "rainmap": "#25a6ad", "trackpcp": "#0e6f78"}
 STEP_LABEL = {"setup": "setup + stitch", "dense_netcdf": "dense netCDF"}

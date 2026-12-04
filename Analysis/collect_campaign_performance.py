@@ -35,8 +35,8 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 SCHEMA = "tbpf_campaign_performance/1"
-# The steps of a track job and of a stats job, in the order they run (the optional ones last)
-TRACK_STEPS = ("idfeature", "tracksingle", "gettracks")
+# The steps of a track job and of a stats job, in the order they run (a step that a campaign does not have is left out: remap, and the last ones)
+TRACK_STEPS = ("remap", "idfeature", "tracksingle", "gettracks")
 STATS_STEPS = ("trackstats", "identifymcs", "matchpf", "robustmcs", "mapfeature", "speed", "dense_netcdf", "rainmap", "trackpcp")
 # The fields of sacct (one text line per job, step of a job: <id>, <id>.batch, <id>.extern, <id>.0)
 SACCT_FIELDS = ("JobIDRaw", "JobName", "State", "ExitCode", "Submit", "Eligible", "Start", "End", "ElapsedRaw", "TimelimitRaw", "NNodes",
@@ -52,6 +52,7 @@ DASK_WARNINGS = {"event_loop_unresponsive": r"Event loop was unresponsive", "unr
                  "comm_closed": r"CommClosedError", "timeout": r"TimeoutError|timed out", "lease_timeout": r"Refreshing an unknown lease ID"}
 # What the 'Step X outputs verified: ...' text of every step holds: the counts that the doc reports
 VERIFIED_COUNTS = {
+    "remap": r"(?P<remapped_files>\d+) remapped files, (?P<remapped_times>\d+) times",
     "idfeature": r"(?P<cloudid_files>\d+) cloudid files for (?P<input_files>\d+) input files(?: \((?P<frames_skipped>\d+) frames skipped)?",
     "tracksingle": r"for all (?P<pairs>\d+) pairs of the (?P<cloudid_files>\d+) cloudid files",
     "gettracks": r"(?P<track_numbers>\d+) track numbers",
@@ -484,6 +485,9 @@ def derive(jobs):
     t0 = min(starts)
     track_jobs, post_jobs, stats_job = [], [], None
     for job, a in finals:
+        # The job that makes the weights of the remap step is not a month: only its node-hours count (in those of the track jobs)
+        if job["kind"] == "weights":
+            continue
         steps = merged_steps(job["attempts"], job["final"])
         minutes = {s: round(r["wall_s"] / 60.0, 3) for s, r in steps.items() if r.get("wall_s") is not None}
         if job["kind"] == "stats":
@@ -698,7 +702,7 @@ def collect(campaign_dir, root, tag, sacct_text=None, profile_dir=None, tz="Amer
     jobs = []
     for job_def in job_defs:
         name, kind = job_def["name"], job_def["kind"]
-        expected = TRACK_STEPS if kind == "track" else (TRACK_STEPS + STATS_STEPS if kind == "month" else STATS_STEPS)
+        expected = {"track": TRACK_STEPS, "month": TRACK_STEPS + STATS_STEPS, "weights": ()}.get(kind, STATS_STEPS)
         ledger = read_ledger(os.path.join(profile_dir, job_def.get("ledger_dir", name), "step_ledger.jsonl"))
         attempts = []
         for job_id in ids[name]:

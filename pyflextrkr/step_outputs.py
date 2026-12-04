@@ -21,7 +21,7 @@ and the steps after trackstats are skipped (state["empty"]).
 
 Tb+PF MCS tracking (feature_type containing tb_pf) has its own checks for identifymcs (the Tb statistics of the MCS), matchpf (the PF
 statistics, with the fraction of entries that were matched to a cloudid file) and robustmcs (the robust MCS), and writes the same idfeature
-manifest (the all-missing first hour of a model run is a legitimate skipped frame). The steps that only convert or regrid (preprocess,
+manifest (the all-missing first hour of a model run is a legitimate skipped frame). The optional remap step checks the remapped files. The steps that only convert or regrid (preprocess,
 remap_healpix, regrid_mask) have no check: they run whenever their flag is on and are never skipped.
 
 Author: Zhe Feng | zhe.feng@pnnl.gov
@@ -39,7 +39,7 @@ from pyflextrkr.ft_utilities import elapsed_seconds, get_calendar, subset_files_
 from pyflextrkr.step_timing import timed_step
 
 STEPS = ("idfeature", "tracksingle", "gettracks", "trackstats", "identifymcs", "matchpf", "robustmcs", "regionprops", "mapfeature",
-         "speed", "dense_netcdf", "rainmap", "trackpcp", "preprocess", "remap_healpix", "regrid_mask")
+         "speed", "dense_netcdf", "rainmap", "trackpcp", "preprocess", "remap", "remap_healpix", "regrid_mask")
 
 
 def track_file_name(new_basetime, filebase="track_"):
@@ -543,6 +543,15 @@ def _check_dense_netcdf(config, strict):
     return True, f"{ntracks} tracks x {width} times"
 
 
+def _check_remap(config, strict):
+    """
+    The remapped input files of the period (remap_driver): all the files in the report of the step exist, and the report is of this period and of
+    these settings.
+    """
+    from pyflextrkr.remap_driver import check_outputs
+    return check_outputs(config)
+
+
 def _check_unchecked(config, strict):
     """
     A step whose outputs are not checked (a conversion or a regridding): it is never skipped (strict: the question "can it be
@@ -552,7 +561,7 @@ def _check_unchecked(config, strict):
 
 
 CHECKS_TBPF = {"identifymcs": _check_identifymcs_tb, "matchpf": _check_matchpf, "robustmcs": _check_robustmcs, "rainmap": _check_rainmap,
-               "dense_netcdf": _check_dense_netcdf, "preprocess": _check_unchecked, "remap_healpix": _check_unchecked,
+               "dense_netcdf": _check_dense_netcdf, "remap": _check_remap, "preprocess": _check_unchecked, "remap_healpix": _check_unchecked,
                "regrid_mask": _check_unchecked}
 
 

@@ -115,6 +115,7 @@ The same steps as a table (the links work on GitHub and in VS Code). `identifymc
 | step | what it does | source (`stats_format: rows`) | flag | module of `stats_format: dense` |
 |---|---|---|---|---|
 | links, stitch | one folder of links to the cloudid and track files of the months, and the track numbers of the months joined into one set | [link_period_folders.py](../runscripts/link_period_folders.py), [stitch_tracknumbers.py](../runscripts/stitch_tracknumbers.py) ([stitch_tracks.py](../pyflextrkr/stitch_tracks.py)) | the first thing of every stats job | the same |
+| remap (optional) | the raw model output (cubed sphere or another grid) remapped to the lat-lon grid of the tracking ([The remap step](#the-remap-step)) | [remap_driver.py](../pyflextrkr/remap_driver.py) | `run_remap` (off) | the same |
 | idfeature | cold clouds and precipitation features of every hour | [idfeature_driver.py](../pyflextrkr/idfeature_driver.py) | `run_idfeature` | the same |
 | tracksingle | links the features of consecutive hours | [tracksingle_driver.py](../pyflextrkr/tracksingle_driver.py) | `run_tracksingle` | the same |
 | gettracks | gives every chain of links a track number | [gettracks.py](../pyflextrkr/gettracks.py) | `run_gettracks` | the same |
@@ -236,7 +237,8 @@ python generate_tbpf_mcstracking_scripts.py ... --submit --jobs track200906 stat
 
 | job | does | nodes |
 |---|---|---|
-| `track<YYYYMM>` (one per month, all start together) | idfeature, tracksingle, gettracks of that month | 1 |
+| `weights` (only with `run_remap` and if the weights do not exist) | the weights of the remap step; the track jobs wait for it | 1 |
+| `track<YYYYMM>` (one per month, all start together) | [remap,] idfeature, tracksingle, gettracks of that month | 1 |
 | `stats<first>_<last>` (one per chunk, after all the track jobs of the chunk, `afterok`) | links to the cloudid and track files of the months, stitch of the track numbers, then trackstats, identifymcs, matchpf, robustmcs, mapfeature, speed, the dense netCDF file of the final statistics, and rainmap / trackpcp if on | `--stats-nodes` |
 
 ```
@@ -329,6 +331,79 @@ at that step in the files (compute durations from the number of times, not from 
 
 The gettracks check also accepts a last cloudid file that is a genuine gap after the file before it (more than `timegap` later, in the calendar of the data): such a file starts no pair, so it is
 in no track file and not in the track numbers. If that gap is a 29 February of a noleap model while `calendar` is `standard`, the check passes with a warning that says to set `calendar: noleap`.
+
+## The remap step
+
+The raw output of E3SM and SCREAM is on the cubed sphere (one `ncol` dimension), the tracking needs a lat-lon grid. With `run_remap: True` every track job first remaps the hours of its month with NCO
+(`ncremap`) and then runs idfeature on the result. The same step works for any source grid that has a SCRIP file and for lat-lon input (`src_grid_file: null`: NCO infers the grid), and for any regular lat-lon destination.
+Without the key nothing changes.
+
+```yaml
+run_remap: True
+remap:
+  input_path: /path/to/raw/
+  input_pattern: "1hi.INSTANT.nhours_x1.%Y-%m-%d-*.nc"   # shell wildcards; %Y %m %d: only the files near the period are opened
+  src_grid_file: /path/to/ne1024pg2_scrip.nc             # SCRIP file of the source grid
+  dst_grid_file: /path/to/IMERG_landmask.nc              # a file with 1-D lat and lon, or a SCRIP file
+  map_dir: /path/to/maps/                                # map_<source>_to_<destination>_<method>.nc: used if there, made if not
+  default_method: conserve
+  variables:
+    - {out: FLUT, expr: FLUT, scale_factor: 0.01, add_offset: 0.0}
+    - {out: PRECT, expr: PRECC+PRECL, scale_factor: 1.0e-10, add_offset: 0.0, method: conserve}
+# the remapped files are the input of idfeature
+clouddata_path: INPUT_DIR/
+clouddata_subdir_format: '%Y%m'
+databasename: olr_pcp_
+time_format: yyyymoddhh
+```
+
+| key of `remap` | default | meaning |
+|---|---|---|
+| `input_path`, `input_pattern` | required | the raw files. **Which hours a file has is read from its time coordinate**, not from its name (SCREAM files hold 00:00 to 23:00 or 01:00 to 24:00, depending on the restarts) |
+| `src_grid_file`, `dst_grid_file`, `map_dir` | required (`src_grid_file` can be `null`) | the grids and the folder of the weights |
+| `src_name`, `dst_name` | the names of the grid files | names of the grids in the name of the map |
+| `default_method`, and `method` of a variable | `conserve` | an algorithm of `ncremap -a`. OLR and precipitation are fluxes: keep `conserve` for them |
+| `variables` | required | `out` (name in the remapped files, the `olr_varname` / `pcp_varname` of the config), `expr` (a raw variable or a sum), `scale_factor`, `add_offset`, optional `method`, `units`, `long_name`, `mask_all_zero` (a field of zeros is missing: the first output of a run that starts from rest) |
+| `output_hours` | `1` | hours per file. One file per hour gives idfeature the most files to work on at the same time, for one inode per hour. Months that are stitched need 1 (the file of the day of the seam would belong to two months; the generator refuses other values) |
+| `pack` | `int32` | `int32`, `int16` or `float32` in the files; a value that does not fit stops the step, nothing is clipped |
+| `deflate` | `1` | compression level |
+| `workers`, `threads` | `auto`, `1` | processes (one per input file; auto: from the cores and the memory of the node), threads of one `ncremap` |
+| `tmp_dir` | `null` | folder of the temporary files; `null`: `_tmp_remap` in `clouddata_path`, removed at the end |
+| `weight_env_script`, `weight_command_prefix`, `weight_options` | none | to make the weights with an MPI build of ESMF (below) |
+| `nco_bin` | the E3SM-unified folder on Perlmutter, then `PATH` | the NCO and ESMF programs |
+
+All the variables must be in the same raw files: a run that has the OLR and the precipitation in different history files (E3SMv3 ne120: `FLUT` in h1, `PRECT` in h2) cannot be remapped with this step.
+
+What the step checks and does:
+
+- Before any work, every hour of the period must be in the raw files once and no file may be truncated (a copy that has not finished). Otherwise the step stops with the list of the missing hours.
+- The weights are made if they do not exist. In a campaign the generator writes a `weights` job for that, which the track jobs wait for; if the file exists there is no such job. By hand:
+  `python -m pyflextrkr.remap_driver make-weights config.yml`.
+- An output file appears under its name when it is complete, and a file that exists is not made again: submit a job that ran out of time again. Files that were made with other settings stop the step.
+- `remap_report.json` in the tracking folder of the month has the time of every sub-step, the sizes, the number of missing values, the times with a field of zeros and the smallest and largest values.
+
+**Very large grids.** The serial `ESMF_RegridWeightGen` ended with a segmentation fault for ne1024pg2 (25,165,824 cells) after 8 minutes. The MPI build of E3SM-unified made the weights to the 0.1 degree grid
+(48.7 million weights, 3.7 GB) in 345 s with 64 tasks on one Perlmutter node:
+
+```yaml
+  weight_env_script: /global/common/software/e3sm/anaconda_envs/load_latest_e3sm_unified_pm-cpu.sh
+  weight_command_prefix: srun --overlap -N1 -n 64 -c 2 --cpu-bind=cores
+```
+
+**Measured** (SCREAMv1 Cess2 P4K, ne1024pg2 to 0.1 degree 60S-60N, OLR and precipitation, 24-hour raw files of 7.5 GB, one Perlmutter CPU node, 2026-12-04):
+
+| settings | 3 days (3 processes) | size of an hourly file |
+|---|---|---|
+| `pack: int32` (scale factors 0.01 W/m2 and 1.0e-10 m/s) | 34 s (the first run: raw files not in the cache of the node) | 8.7 MB |
+| the same, `threads: 4` | 24 s | 8.7 MB |
+| the same, temporary files in the memory of the node | 27 s | 8.7 MB |
+| `pack: int16` (0.01 W/m2 and 1.0e-8 m/s) | 26 s | 7.4 MB |
+| `pack: float32` | 33 s | 21.3 MB |
+| `output_hours: 24` | 27 s | 207 MB per day |
+
+A whole month (September 2019, 721 hours, 31 raw files, 145 GB read, 31 processes) takes 63 s of remapping, 1.4 min for the step with the check of the input times.
+One process needs about 28 s for a day (19 s `ncremap`, 7 s compression and writing) and 6.2 GB of memory for `ncremap`. The choices make little difference: the step is short compared with idfeature. The defaults are the simple ones.
+The values in the files are those of the weights applied with numpy to the raw fields, within half a scale factor, and the area means before and after agree (OLR 1e-8, precipitation 3e-5 relative).
 
 ## Reading the outputs
 
@@ -546,6 +621,7 @@ the year of the pixel table is 0.015 % above the sum of the 12 monthly maps unti
 | `dense_netcdf_block_tracks`, `dense_netcdf_variables` | `4000`, `null` | tracks built and written at a time (the memory of the step: 6.5 GB for the IMERG year; the time does not depend on it) and the `[tracks, times]` variables to write (`null` = all) |
 | `run_rainmap`, `run_trackpcp` | `True`, `False` | the optional steps after `speed` |
 | `speed_max_nan_pair_fraction` | `0.05` (a config without the key or with `null`: 0.05) | the largest share of the measured feature pairs (a track in two pixel files) that may have no measurable movement before `speed` stops with an error. A pair has none when the track occupies a single row or column of the grid in both files (empty bounding box) or when the largest values of the correlation map are tied (no pixel above its 99.5 % quantile, e.g. a field that is constant over blocks of pixels, as in the E3SM output regridded from 25 / 100 km): no correlation peak, its movement is NaN, it is logged, and the counts are the attributes `speed_pairs_measured` and `speed_pairs_without_movement` of the final statistics (and of the dense file). `0`: stop if any pair has none; `1`: never stop; a value outside 0 - 1 stops the step at its start. Before this key such a pair stopped the step with an `IndexError` (np.quantile of the empty correlation map). The tied maximum was a silent case before 2026-11-17: the pair got a huge lag (cast of NaN to int) that `max_speed_thresh` removed and the filter interpolated, with a direction of exactly 45 degrees (0.05 % of the measured pairs in the E3SM ne30 year at 2 mm/h, none at 10 mm/h) |
+| `run_remap`, `remap` | `False`, a block | remap the raw model output first ([The remap step](#the-remap-step)) |
 | `run_preprocess`, `run_remap_healpix`, `run_regrid_mask` | `False` | the optional steps of the WRF and HEALPix workflows (no output check: they run when their flag is on and are never skipped) |
 | `miss_thresh` | `0.4` | frames with a missing fraction above it are skipped (no cloudid file) |
 | `calendar` | `noleap` (E3SM template), `standard` (IMERG template); no key or `null` = `standard` | the calendar of the data ([Leap years](#leap-years-and-the-calendar-of-the-data)): `noleap` for a model without a 29 February; any other value stops the run at the start |
@@ -566,6 +642,7 @@ to skip it):
 
 | step | check |
 |---|---|
+| remap | the files listed in `remap_report.json` exist, and the report is of this period and these settings |
 | idfeature | at least one cloudid file; for the skip decision: cloudid files plus the frames skipped by `miss_thresh` equal the input files |
 | tracksingle | a track file for every pair of consecutive existing cloudid files closer than `timegap` |
 | gettracks | `tracknumbers` exists, its last file is the last cloudid file, more than one track number |
@@ -680,6 +757,7 @@ few GB of statistics, rain maps and `trackpcp` tables (the 3 days have 0.9 milli
 | [config/generate_tbpf_mcstracking_scripts.py](../config/generate_tbpf_mcstracking_scripts.py) | the generator of the configs and the Slurm scripts of a campaign |
 | [config/config_mcs_tbpf_e3sm_0p1deg_template.yml](../config/config_mcs_tbpf_e3sm_0p1deg_template.yml) | the E3SM 0.1 degree config template |
 | [config/slurm_tbpf_mcstracking_track.sh](../config/slurm_tbpf_mcstracking_track.sh), [config/slurm_tbpf_mcstracking_stats_multinode.sh](../config/slurm_tbpf_mcstracking_stats_multinode.sh) | the Slurm templates |
+| [pyflextrkr/remap_driver.py](../pyflextrkr/remap_driver.py) | the remap step: weights, remapping, packing, the check of the input times |
 | [pyflextrkr/step_outputs.py](../pyflextrkr/step_outputs.py) | the checks of the step outputs, `run_step` |
 | [pyflextrkr/identifymcs_tb_rows.py](../pyflextrkr/identifymcs_tb_rows.py), [pyflextrkr/matchtbpf_rows.py](../pyflextrkr/matchtbpf_rows.py), [pyflextrkr/robustmcs_rows.py](../pyflextrkr/robustmcs_rows.py) | the row-table versions of the Tb MCS, PF matching and robust MCS steps |
 | [pyflextrkr/rowstats.py](../pyflextrkr/rowstats.py) | the row tables (with the small [tracks, times, n] variables) |
