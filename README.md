@@ -88,6 +88,12 @@ pip install -e .
 
 Any changes to the source code will be reflected in the running version.  
 
+The installation also adds the command-line tool [`rowsdump`](#command-line-tool-rowsdump) to the environment. If you installed PyFLEXTRKR from source before this tool was added, run the installation once more: a `git pull` alone does not create new commands. In an environment that already has the dependencies, this changes nothing but PyFLEXTRKR itself:
+
+```bash
+pip install --no-deps --no-build-isolation -e .
+```
+
 # **4. Example Data and Runscripts**
 
 ---
@@ -175,6 +181,21 @@ For MCS tracking from Tb and precipitation, `runscripts/run_mcs_tbpf_unified.py`
 
 ### **Example run scripts and config files are in the highlighted directories:**
 ![](https://github.com/FlexTRKR/PyFLEXTRKR/releases/download/docs-assets/run_command_explanation.png)
+
+
+### **Command-line tool: `rowsdump`**
+
+`rowsdump` shows what is in the Parquet track statistics (`stats_format: rows`), as `ncdump -h` does for a netCDF file: dimensions, variables with units, and global attributes. It reads only the metadata, so it takes less than a second for a file of any size (longer when the file system is slow).
+
+```bash
+conda activate flextrkr
+rowsdump mcs_tracks_final_X.rows                       # a statistics folder
+rowsdump mcs_tracks_final_X.rows -v track_status -a    # all attributes of a variable
+rowsdump config.yml                                    # lists the statistics files of a tracking config and asks which one to show
+rowsdump config.yml --step final                       # shows the final statistics (or a step name or number, or all)
+```
+
+All options, an example of the output, and other tools to look at the values: [docs/rowstats.md](docs/rowstats.md#quick-look-from-the-command-line).
 
 
 # **6. Statistical Analysis**

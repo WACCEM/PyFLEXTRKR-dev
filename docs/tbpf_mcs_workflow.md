@@ -336,6 +336,9 @@ in no track file and not in the track numbers. If that gap is a 29 February of a
 file that only exists as a row folder). The format and the guarantees are in [rowstats.md](rowstats.md); the translation of Xarray analyses to Pandas on the row tables (a cheat sheet, recipes, and a notebook that repeats
 the Xarray demo with Pandas) is [rowstats_pandas.md](rowstats_pandas.md).
 
+To see what is in the files without Python, use the command `rowsdump` ([rowstats.md](rowstats.md#quick-look-from-the-command-line)): `rowsdump config.yml` lists the statistics files of a
+config by step, `rowsdump config.yml --step final` shows the dimensions, variables, units and global attributes of the final one.
+
 ```python
 from pyflextrkr.rowstats import load_trackstats, RowStats, stats_exists
 path = f"{stats}/mcs_tracks_robust_20090101.0000_20100101.0000.nc"        # the .rows folder is found by the same name
@@ -586,6 +589,7 @@ Everything is tested against what the old scripts give, and the stitched run aga
 |---|---|
 | [test_identifymcs_tb_rows.py](../tests/test_identifymcs_tb_rows.py), [test_matchtbpf_rows.py](../tests/test_matchtbpf_rows.py), [test_robustmcs_rows.py](../tests/test_robustmcs_rows.py) | the row tables of each step equal what `dense_to_rows` makes of the dense file of the old step, on random tracks (merge and split slots including overflow, periodic boundary, missing PF, a 0 / 0 heavy rain ratio, a PF major axis exactly at the lifetime threshold), for both definitions |
 | [test_rowstats_entry3d.py](../tests/test_rowstats_entry3d.py) | the [tracks, times, nmaxpf] variables round-trip exactly through the row tables |
+| [test_rowsdump.py](../tests/test_rowsdump.py) | what `rowsdump` shows is what is in the row folder, for every input and option; the files of a config are those of the steps |
 | [test_run_mcs_tbpf_unified.py](../tests/test_run_mcs_tbpf_unified.py) | the wiring of the run script, the start-up checks (the definition is required), exit codes |
 | [test_dense_netcdf_driver.py](../tests/test_dense_netcdf_driver.py) | the dense file equals the dense file the rows were made from (every variable, dtype, fill value and attribute), the temporary name, the output check, the default of the flag and the place of the step |
 | [test_rowstats_pandas_doc.py](../tests/test_rowstats_pandas_doc.py) | the code of [rowstats_pandas.md](rowstats_pandas.md) runs, and each Pandas command of its cheat sheet gives what the Xarray command gives on the dense file |
@@ -679,6 +683,7 @@ few GB of statistics, rain maps and `trackpcp` tables (the 3 days have 0.9 milli
 | [pyflextrkr/step_outputs.py](../pyflextrkr/step_outputs.py) | the checks of the step outputs, `run_step` |
 | [pyflextrkr/identifymcs_tb_rows.py](../pyflextrkr/identifymcs_tb_rows.py), [pyflextrkr/matchtbpf_rows.py](../pyflextrkr/matchtbpf_rows.py), [pyflextrkr/robustmcs_rows.py](../pyflextrkr/robustmcs_rows.py) | the row-table versions of the Tb MCS, PF matching and robust MCS steps |
 | [pyflextrkr/rowstats.py](../pyflextrkr/rowstats.py) | the row tables (with the small [tracks, times, n] variables) |
+| [pyflextrkr/rowsdump.py](../pyflextrkr/rowsdump.py) | the command `rowsdump`: the header of the row tables, as `ncdump -h` |
 | [pyflextrkr/dense_netcdf_driver.py](../pyflextrkr/dense_netcdf_driver.py) | the step that writes the dense netCDF file of the final statistics |
 | [rowstats_pandas.md](rowstats_pandas.md), [Notebooks/demo_mcs_track_stats_rows_pandas.ipynb](../Notebooks/demo_mcs_track_stats_rows_pandas.ipynb) | Xarray to Pandas on the row tables: cheat sheet, recipes, and the notebook that repeats the Xarray demo |
 | [pyflextrkr/rainmap_driver.py](../pyflextrkr/rainmap_driver.py), [pyflextrkr/trackpcp_driver.py](../pyflextrkr/trackpcp_driver.py) | the monthly rain maps, the accumulation along the tracks |

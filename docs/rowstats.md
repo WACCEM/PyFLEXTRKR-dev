@@ -59,6 +59,75 @@ Three ways, from "my code was written for the dense files" to "I want to learn p
 3. **pandas**: `rs.to_pandas("tracks" | "entries" | "fragments")`, or `pd.read_parquet` on the files of the folder. [rowstats_pandas.md](rowstats_pandas.md) translates Xarray analyses of the dense file to Pandas on the row tables (cheat sheet, recipes, timings),
    and the notebook [demo_mcs_track_stats_rows_pandas.ipynb](../Notebooks/demo_mcs_track_stats_rows_pandas.ipynb) repeats the Xarray demo with it.
 
+## Quick look from the command line
+
+`rowsdump` shows the header of the row statistics, as `ncdump -h` does for a netCDF file: dimensions, tables, variables with units, global attributes. It reads no data, only
+`meta.json` and the footers of the Parquet files, so it takes about 0.4 s for a file of any size (`RowStats.open` in Python: 1.1 s). On Lustre the first look at a file can take longer.
+
+```bash
+rowsdump mcs_tracks_final_X.rows                   # the whole statistics file
+rowsdump mcs_tracks_final_X.rows -v 'pf_*' area    # some variables (INPUT first, wildcards in quotes)
+rowsdump mcs_tracks_final_X.rows -v track_status -a   # all attributes: here the meaning of the flag values
+rowsdump mcs_tracks_final_X.rows/entries.parquet   # one table; any other Parquet file works too (columns and types)
+rowsdump config.yml                                # lists the statistics files of the config by step and asks which one
+rowsdump config.yml --step final                   # no question: a number, a step name, pf / robust / final, or all
+```
+
+The command is installed with the package (`pip install -e .`; an installation that is older than the tool has to be repeated once, see the
+[README](../README.md#install-from-source-via-github)). Without an installation, `python -m pyflextrkr.rowsdump` in the repository does the same. Other options: `-b` only names and types, `-g` only the header and the global attributes. The output (shortened):
+
+```
+mcs_tracks_final_20190803.0000_20210306.0000.rows
+
+DIMENSIONS
+  tracks   90,752
+  times       650  longest track: 383
+  mergers      50
+  nmaxpf        3
+
+TABLES
+  table           rows  columns  row groups      size
+  tracks        90,752       11           1  923.0 kB  one row per track
+  entries    1,502,667       94           2  382.8 MB  one row per (track, time); index columns track, k
+  fragments  3,256,161        6           4   21.8 MB  one row per merge / split fragment; index columns track, k, kind, slot
+
+VARIABLES (tracks, times)  32, in entries.parquet
+  area                 float32  km^2                    Area of a feature
+  ...
+VARIABLES (tracks, times, nmaxpf)  20, in entries.parquet, columns NAME__0 ... NAME__2
+  pf_area                  float32  km^2      Area of PF
+  ...
+```
+
+### Other tools, to look at the values
+
+General Parquet tools do not read `meta.json`: they show the columns as they are stored (`pf_area__0`, `pf_area__1`, ...), without units, descriptions and global attributes. They
+are useful for the values. All are on conda-forge; install them in an environment of their own (`mamba create -n pqtools -c conda-forge duckdb-cli visidata`). Times: the `entries.parquet`
+above (383 MB, 1.5 million rows, 94 columns), file in the cache, Perlmutter login node, 8 threads for DuckDB.
+
+| tool | use it for | measured |
+|---|---|---|
+| **`duckdb-cli`** (recommended) | SQL: filter, group, join of the tables; `SUMMARIZE` = minimum, maximum, mean, quartiles of every column | maximum area of every track 0.2 s; `SUMMARIZE` of 3 columns 1.1 s, of all 94 columns 25 s |
+| **`visidata`** (`vd FILE`) | a spreadsheet in the terminal: scroll, sort, histogram | `tracks.parquet` about 5 s (load and save); `entries.parquet` not finished after 180 s: only for small tables |
+| `pqrs` | schema and first rows, very fast | schema 0.05 s, first 5 rows 0.2 s |
+| `parquet-tools` | the same as `pqrs`, but slower | schema 1.2 s, first 5 rows 3 s |
+| `tabiew` (`tw FILE`), `harlequin` | interactive viewer, full-screen SQL editor | not tested |
+
+```bash
+cd mcs_tracks_final_X.rows
+duckdb -c "SUMMARIZE SELECT area, total_volrain FROM 'entries.parquet'"
+duckdb -c "SELECT t.tracks, t.track_duration, max(e.area) AS max_area FROM 'tracks.parquet' t JOIN 'entries.parquet' e ON e.track = t.tracks GROUP BY ALL ORDER BY max_area DESC LIMIT 5"
+duckdb -c "SELECT avg(movement_speed) FILTER (NOT isnan(movement_speed)) AS speed FROM 'entries.parquet'"
+```
+
+**Missing values in SQL:** the files hold NaN (floats) and -9999 (integers), not NULL. DuckDB counts NaN as a value that is larger than all others, so the `avg` and `max` of a variable
+with missing values are `nan`: filter them as in the last line.
+
+**Graphical viewers** (not tested here): in VS Code the extension *Data Wrangler* of Microsoft (right-click a `.parquet` file, "Open in Data Wrangler"; grid, filters, column statistics; it needs a
+Python kernel with pandas and pyarrow). Start with `tracks.parquet`: the whole entries table of the example takes 11 s and 0.6 GB in pandas. In the browser
+[parquet-viewer](https://parquet-viewer.xiangpeng.systems) (open source; SQL and the meta data) and [hyperparam.app](https://hyperparam.app) (drag and drop) read a file on your own
+computer; according to their authors the file stays in the browser.
+
 ## Cookbook
 
 The recipes run on any robust or final file (they use variables that every file has). `path` is the folder.
