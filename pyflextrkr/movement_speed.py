@@ -8,7 +8,6 @@ import numpy as np
 from netCDF4 import Dataset
 import xarray as xr
 from scipy.signal import fftconvolve
-from scipy.interpolate import interp1d
 import dask
 from pyflextrkr.ft_utilities import subset_files_timerange, get_pixel_area
 
@@ -762,8 +761,15 @@ def filter_track_movement(m_mag, m_speed, m_theta, m_x, m_y, times, max_speed_th
     """
     Filter and interpolate the movement of one track, in place.
 
-    A track with fewer than 3 speed values below max_speed_thresh gets NaN. For the others the values above the threshold are
-    interpolated (quadratic) from the ones below it.
+    The values below max_speed_thresh are kept exactly as they were measured. A track with fewer than 3 of them gets NaN. The measured values
+    at or above max_speed_thresh are replaced:
+      - between two kept values: speed and distance are interpolated linearly in time, so they are never negative and never above the kept
+        values around them; the direction is that of the linearly interpolated displacement vector (the direction of the rejected
+        measurement is not used), the components are the distance along that direction (no direction, e.g. both neighbours without
+        movement: NaN direction and zero components);
+      - before the first or after the last kept value: all five variables are NaN.
+    (Before 2026-12 all the values were evaluated from a quadratic spline through the kept ones: it overshot to negative speeds and speeds
+    above the threshold in the gaps, and gave -1e-16 at times without movement.)
 
     Args:
         m_mag, m_speed, m_theta, m_x, m_y: np.array, shape [times of the track]
@@ -771,46 +777,33 @@ def filter_track_movement(m_mag, m_speed, m_theta, m_x, m_y, times, max_speed_th
         times: np.array, shape [times of the track]
             Time index of each value.
         max_speed_thresh: float
-            Largest speed that is kept as measured.
+            Speeds below it are kept as measured.
 
     Returns:
         enough: bool
             False if the track had too few values and was set to NaN.
     """
-    fillval_f = np.nan
-    speed = m_speed
-    mask_nan = ~np.isnan(speed)
-    total_mask = mask_nan & (speed < max_speed_thresh)
-    if np.count_nonzero(total_mask) < 3:
-        m_mag[:] = fillval_f
-        m_speed[:] = fillval_f
-        m_theta[:] = fillval_f
-        m_x[:] = fillval_f
-        m_y[:] = fillval_f
+    variables = (m_mag, m_speed, m_theta, m_x, m_y)
+    measured = ~np.isnan(m_speed)
+    keep = measured & (m_speed < max_speed_thresh)
+    if np.count_nonzero(keep) < 3:
+        for values in variables:
+            values[:] = np.nan
         return False
-    x = times[total_mask]
-    xm = times[mask_nan]
-    spd = speed[total_mask]
-    # because THETA is now not being interpolated
-    theta = m_theta[mask_nan]
-    mag = m_mag[total_mask]
-    intp_r = interp1d(x, spd, kind='quadratic', fill_value=fillval_f, bounds_error=False)
-    # the interpolation of THETA is now not necessary (np.nan also implies no movement --NOW--)
-    intp_mag = interp1d(x, mag, kind='quadratic', fill_value=fillval_f, bounds_error=False)
-
-    # original formula from FELIPERIOSG (already checked as we're dealing with azimuths now)
-    mov_x = intp_mag(xm) * np.sin(np.pi / 180.0 * theta)
-    mov_y = intp_mag(xm) * np.cos(np.pi / 180.0 * theta)
-    # NP.NAN here (in XM) means no movement (check ALTERNATIVE 1 in "offset_to_speed")
-    mov_x[np.isnan(mov_x)] = 0
-    mov_y[np.isnan(mov_y)] = 0
-
-    # Interpolate values
-    m_mag[mask_nan] = intp_mag(xm)
-    m_speed[mask_nan] = intp_r(xm)
-    # m_theta[mask_nan] = intp_theta(xm)
-    m_x[mask_nan] = mov_x
-    m_y[mask_nan] = mov_y
+    replace = measured & ~keep
+    if not replace.any():
+        return True
+    # Linear interpolation in time between the kept values, NaN outside of them
+    x, xnew = times[keep], times[replace]
+    interp = lambda values: np.interp(xnew, x, values[keep].astype(np.float64), left=np.nan, right=np.nan)
+    speed, mag, dx, dy = interp(m_speed), interp(m_mag), interp(m_x), interp(m_y)
+    # Direction of the interpolated displacement: 0 north, 90 east; none if the vector is zero
+    theta = np.degrees(np.arctan2(dx, dy)) % 360.0
+    still = (dx == 0) & (dy == 0)
+    m_speed[replace], m_mag[replace] = speed, mag
+    m_theta[replace] = np.where(still, np.nan, theta)
+    m_x[replace] = np.where(still, 0.0, mag * np.sin(np.radians(theta)))
+    m_y[replace] = np.where(still, 0.0, mag * np.cos(np.radians(theta)))
     return True
 
 
@@ -818,8 +811,8 @@ def filter_interp_speed(dset, config):
     """
     Filter and interpolate high values of movement_speed.
 
-    Tracks with fewer than 3 speed values below max_speed_thresh get NaN. For the others the values above the
-    threshold are interpolated (quadratic) from the ones below it. Only the tracks that have any movement value are
+    Tracks with fewer than 3 speed values below max_speed_thresh get NaN. For the others the values at or above the
+    threshold are interpolated (linear) from the ones below it, see filter_track_movement. Only the tracks that have any movement value are
     visited (the others are NaN already and stay NaN), with numpy slices.
 
     Args:

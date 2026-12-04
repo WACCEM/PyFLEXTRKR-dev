@@ -5,9 +5,10 @@ a frozen copy of the version of commit b06ae17).
 The old version returned arrays over all tracks for every file pair and stacked them into [file pairs x tracks] arrays
 (17 GB each for a month of 240,000 tracks and 8,900 pairs); the new one keeps only the measured tracks of each pair and
 writes them straight into [tracks x times] arrays. The results must be identical:
-  - offset_to_speed, the start-pair rule, the alignment to the track times and filter_interp_speed on random data,
+  - offset_to_speed, the start-pair rule and the alignment to the track times on random data,
   - the worker on synthetic pixel files, dense and sparse return,
-  - movement_speed(config) end to end on synthetic pixel files and statistics.
+  - movement_speed(config) end to end on synthetic pixel files and statistics (to rounding: the filter of high speeds is another one
+    since 2026-12, linear instead of a quadratic spline, and has tests of its own).
 """
 import os
 import sys
@@ -210,14 +211,50 @@ class TestFilterInterpSpeed:
     CONFIG = {"tracks_dimname": "tracks", "times_dimname": "times", "max_speed_thresh": 50}
 
     @pytest.mark.parametrize("seed", [0, 1, 2])
-    def test_equals_the_old_function(self, seed):
+    def test_measured_values_are_kept_and_replaced_values_are_bounded(self, seed):
         ds = random_movement_dataset(np.random.default_rng(seed))
-        expected = ref.filter_interp_speed(copy.deepcopy(ds), self.CONFIG)
         got = new.filter_interp_speed(copy.deepcopy(ds), self.CONFIG)
+        before = {n: ds[n].values for n in ds.data_vars}
+        after = {n: got[n].values for n in ds.data_vars}
+        speed, out = before["movement_speed"], after["movement_speed"]
+        enough = (speed < 50).sum(axis=1) >= 3
+        keep = (speed < 50) & enough[:, None]
+        replaced = (speed >= 50) & enough[:, None]
+        assert replaced.any()
         for name in ds.data_vars:
-            assert_same(got[name].values, expected[name].values, err_msg=name)
-            assert got[name].attrs == expected[name].attrs
-        assert not np.array_equal(got["movement_speed"].values, ds["movement_speed"].values, equal_nan=True)   # it did filter
+            # Bit for bit what was measured; nothing where nothing was measured or the track has too few values
+            assert_same(after[name][keep], before[name][keep], err_msg=name)
+            assert np.all(np.isnan(after[name][~keep & ~replaced])), name
+            assert got[name].attrs == ds[name].attrs
+        # Never negative, never above the threshold (the old spline does both on the same data)
+        assert np.nanmin(out) >= 0 and np.nanmax(out) < 50
+        old = ref.filter_interp_speed(copy.deepcopy(ds), self.CONFIG)["movement_speed"].values
+        assert np.nanmin(old) < -1 and np.nanmax(old) > 50
+        # All five variables have a replaced value or none of them; the components are the distance along the direction
+        for name in ds.data_vars:
+            assert_same(np.isnan(after[name][replaced]), np.isnan(out[replaced]), err_msg=name)
+        dist, theta = after["movement_distance"][replaced], np.radians(after["movement_theta"][replaced])
+        np.testing.assert_allclose(after["movement_distance_x"][replaced], dist * np.sin(theta), atol=1e-4)
+        np.testing.assert_allclose(after["movement_distance_y"][replaced], dist * np.cos(theta), atol=1e-4)
+
+    def test_the_replaced_value_is_halfway_between_its_neighbours(self):
+        # 10 m/s east, a rejected 80 m/s west, 20 m/s north, 20 m/s north, a rejected value at the end
+        speed = np.array([10.0, 80.0, 20.0, 20.0, 60.0], dtype=np.float32)
+        x, y = np.array([36.0, -288.0, 0.0, 0.0, 216.0], dtype=np.float32), np.array([0.0, 0.0, 72.0, 72.0, 0.0], dtype=np.float32)
+        mag, theta = np.hypot(x, y), np.array([90.0, 270.0, 0.0, 0.0, 90.0], dtype=np.float32)
+        assert new.filter_track_movement(mag, speed, theta, x, y, np.arange(5), 50)
+        assert speed[1] == 15.0 and mag[1] == 54.0
+        assert theta[1] == pytest.approx(np.degrees(np.arctan2(18.0, 36.0)))
+        assert np.hypot(x[1], y[1]) == pytest.approx(54.0) and x[1] > 0 and y[1] > 0
+        assert all(np.isnan(v[4]) for v in (speed, mag, theta, x, y))
+        assert_same(speed[[0, 2, 3]], [10.0, 20.0, 20.0])
+
+    def test_no_movement_around_a_rejected_value(self):
+        speed, theta = np.array([0.0, 70.0, 0.0, 0.0]), np.array([np.nan, 45.0, np.nan, np.nan])
+        mag, x, y = speed * 3.6, np.array([0.0, 178.0, 0.0, 0.0]), np.array([0.0, 178.0, 0.0, 0.0])
+        new.filter_track_movement(mag, speed, theta, x, y, np.arange(4), 50)
+        assert_same([speed, mag, x, y], np.zeros((4, 4)))
+        assert np.all(np.isnan(theta))
 
     def test_too_few_values_become_nan(self):
         ds = random_movement_dataset(np.random.default_rng(3), ntracks=6, ntimes=8)
@@ -407,7 +444,9 @@ class TestMovementSpeedEndToEnd:
         assert set(b.attrs) - {"speed_pairs_measured", "speed_pairs_without_movement"} == set(a.attrs) and set(b.coords) == set(a.coords)
         assert b.attrs["speed_pairs_measured"] == 7 + 11 and b.attrs["speed_pairs_without_movement"] == 0     # track 1: 7 pairs, track 2: 11
         for name in a.data_vars:
-            assert_same(b[name].values, a[name].values, err_msg=name)
+            # The old step evaluates a spline at every value, the new one keeps the measured values: equal to float32 rounding here
+            # (constant motion, so the interpolated value of the jump is the same)
+            np.testing.assert_allclose(b[name].values, a[name].values, rtol=1e-5, atol=1e-5, err_msg=name)
             assert b[name].dtype == a[name].dtype and b[name].dims == a[name].dims
         speed, theta, dist = b["movement_speed"].values, b["movement_theta"].values, b["movement_distance"].values
         # track 1: 2 pixels (6 km) per 300 s = 20 m/s towards the east, for the 7 pairs of its 8 files; the 6-pixel jump
