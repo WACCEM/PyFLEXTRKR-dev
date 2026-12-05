@@ -708,7 +708,7 @@ def matchtbpf_singlefile(
                 "pf_ncore": pf_ncore,
                 "pf_corearea": pf_corearea,
                 "pf_corelon": pf_corelon,
-                "pf_corelat": pf_corelon,
+                "pf_corelat": pf_corelat,
                 "pf_corelon_centroid": pf_corelon_centroid,
                 "pf_corelat_centroid": pf_corelat_centroid,
                 "pf_corelon_weightedcentroid": pf_corelon_weightedcentroid,
