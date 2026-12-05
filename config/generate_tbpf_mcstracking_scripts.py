@@ -27,11 +27,15 @@ list is printed.
         --input-dir /pscratch/.../olr_pcp --root-path /pscratch/.../mcs_tbpf/2009 --account <account> [--stats-nodes 4] [--submit]
 
 The config template has the placeholders STARTDATE, ENDDATE and YEAR-MONTH (the period and the folder of the month) and INPUT_DIR, TRACK_DIR
-(--input-dir, --root-path); the template decides whether the optional steps dense_netcdf, rainmap and trackpcp run (run_dense_netcdf, run_rainmap,
+(--input-dir, --root-path), and RAW_DIR (--raw-dir: the model output that the remap step reads); the template decides whether the optional steps dense_netcdf, rainmap and trackpcp run (run_dense_netcdf, run_rainmap,
 run_trackpcp), --rainmap and --trackpcp override the last two. A job that failed is written again (the same command) and only what is needed is submitted; a job that is not
 submitted in that call is taken as finished:
 
     python generate_tbpf_mcstracking_scripts.py ... --submit --jobs track200906 stats200901_200912
+
+With the remap step on, the model output of every job that remaps is checked after the files are written (remap_driver.check_input: every hour of
+its period once, no file truncated or with holes, e.g. a copy from HPSS that has not finished); the missing hours are printed, and with --submit
+nothing is submitted until the output is complete.
 
 Author: Zhe Feng | zhe.feng@pnnl.gov
 """
@@ -325,7 +329,8 @@ def check_template(text):
 
     Raises:
         SystemExit: a placeholder of the period is missing in startdate, enddate or tracking_path_name, the text is not a YAML mapping, or the robust MCS step is on and the robust MCS
-        definition (robustmcs_definition) or the keys of its definition are not there, or the remap step is on and its block cannot be used.
+        definition (robustmcs_definition) or the keys of its definition are not there, or the remap step is on and its block cannot be used or
+        still has the placeholder RAW_DIR.
     """
     config = yaml.safe_load(text)
     if not isinstance(config, dict):
@@ -342,8 +347,11 @@ def check_template(text):
             robustmcs_params(config)
         except ValueError as err:
             raise SystemExit(f"ERROR: {err}")
-    # The same for the remap block
-    remap_block(config)
+    # The same for the remap block; the folder of the model output must be given if the template has the placeholder
+    settings = remap_block(config)
+    if settings is not None and 'RAW_DIR' in str(settings['input_path']):
+        raise SystemExit("ERROR: the remap block of the config template has the placeholder RAW_DIR in input_path: give the folder of the model "
+                         "output (--raw-dir)")
 
 
 def remap_block(config):
@@ -476,7 +484,7 @@ def pin_code_lines(pin_code):
 
 def build_campaign(periods, config_template, output_dir, input_dir=None, root_path=None, run_script=DEFAULT_RUN_SCRIPT, chunk_size=None,
                    account='', qos='regular', python_env=DEFAULT_PYTHON_ENV, mail_user=None, track_time='01:00:00', stats_time='06:00:00',
-                   stats_nodes=1, workers_per_node=64, worker_memory='7GB', overrides=None, profile_dir=None, pin_code=False):
+                   stats_nodes=1, workers_per_node=64, worker_memory='7GB', overrides=None, profile_dir=None, pin_code=False, raw_dir=None):
     """
     Write the configs and the slurm scripts of a campaign and return its jobs.
 
@@ -514,6 +522,8 @@ def build_campaign(periods, config_template, output_dir, input_dir=None, root_pa
             same time must not share one step_ledger.jsonl and memory_timeline.csv). None: the key of the template stays as it is.
         pin_code: bool (default: False)
             The jobs import the checkout of this generator (PYTHONPATH in every slurm script, see pin_code_lines).
+        raw_dir: string (default: None)
+            Replaces RAW_DIR of the template (the model output that the remap step reads); None: the template is left as it is.
 
     Returns:
         jobs: list of dictionaries
@@ -522,6 +532,9 @@ def build_campaign(periods, config_template, output_dir, input_dir=None, root_pa
     """
     with open(config_template) as f:
         template = f.read()
+    # The folder of the model output is the same for every job: filled in the template once
+    if raw_dir is not None:
+        template = template.replace('RAW_DIR', raw_dir.rstrip('/'))
     check_template(template)
     run_script_path = run_script if os.path.isfile(run_script) else os.path.join(RUNSCRIPT_DIR, run_script)
     if not os.path.isfile(run_script_path):
@@ -600,6 +613,47 @@ def build_campaign(periods, config_template, output_dir, input_dir=None, root_pa
     return jobs
 
 
+def check_raw_input(jobs, names=None, workers=8):
+    """
+    Check the model output that the remap step of the jobs reads (remap_driver.check_input): every time of the period of a job once, no file
+    truncated or with holes. A job checks the same at its start, after its queue wait; this finds a missing hour before anything is submitted.
+
+    Args:
+        jobs: list of dictionaries
+            Output of build_campaign.
+        names: list of strings (default: None)
+            Only the jobs of this list (those that are submitted); None: all jobs.
+        workers: int (default: 8)
+            Processes that open the files.
+
+    Returns:
+        n_checked: int
+            The jobs whose config remaps (track jobs and plain jobs of one period).
+        problems: list of strings
+            '<job>: <the message of check_input>' for every job whose model output is not complete; [] if all are.
+    """
+    n_checked, problems = 0, []
+    # Loop over the jobs that remap their period (the weights job only makes the weights, the stats jobs read the remapped files)
+    for job in jobs:
+        if job['kind'] not in ('track', 'month') or (names is not None and job['name'] not in names):
+            continue
+        # The flag of the step in the written config; a campaign without the step reads nothing else
+        with open(job['config']) as f:
+            if not yaml.safe_load(f).get('run_remap', False):
+                continue
+        sys.path.insert(0, REPO)
+        from pyflextrkr.ft_utilities import load_config
+        from pyflextrkr.remap_driver import check_input
+        config = load_config(job['config'], make_dirs=False)
+        n_checked += 1
+        # Every time of the period of the job (start_basetime to end_basetime of its config)
+        try:
+            check_input(config, workers=workers)
+        except ValueError as err:
+            problems.append(f"{job['name']}: {err}")
+    return n_checked, problems
+
+
 def submit(jobs, output_dir, names=None, sbatch='sbatch'):
     """
     Submit jobs in order, each waiting for the jobs it needs.
@@ -654,6 +708,7 @@ def main():
     parser.add_argument('-c', '--config-template', required=True, help='config template with the placeholders STARTDATE, ENDDATE, YEAR-MONTH')
     parser.add_argument('-o', '--output-dir', required=True, help='folder for the configs and scripts')
     parser.add_argument('--input-dir', default=None, help='replaces INPUT_DIR of the template (the input data)')
+    parser.add_argument('--raw-dir', default=None, help='replaces RAW_DIR of the template (the model output that the remap step reads)')
     parser.add_argument('--root-path', default=None,
                         help='replaces TRACK_DIR of the template (root_path of the outputs): one folder per campaign, never one that already holds '
                              'another run of the same months')
@@ -691,10 +746,22 @@ def main():
     overrides = {step: value == 'on' for step, value in (('rainmap', args.rainmap), ('trackpcp', args.trackpcp)) if value is not None}
     jobs = build_campaign(month_range(args.start, args.end, args.seam_offset_minutes), args.config_template, args.output_dir, args.input_dir, args.root_path, args.run_script,
                           args.chunk_months, args.account, args.qos, args.python_env, args.mail_user, args.track_time, args.stats_time,
-                          args.stats_nodes, args.workers_per_node, args.worker_memory, overrides, args.profile_dir, args.pin_code)
+                          args.stats_nodes, args.workers_per_node, args.worker_memory, overrides, args.profile_dir, args.pin_code,
+                          raw_dir=args.raw_dir)
     print(f"{len(jobs)} jobs, files in {os.path.abspath(args.output_dir)}:")
     for job in jobs:
         print(f"  {job['name']:24s} {job['kind']:6s} " + (f"after {', '.join(job['needs'])}" if job['needs'] else 'at once'))
+    # The model output of the jobs that remap (those that are submitted): a missing hour would stop a job after its queue wait
+    n_checked, problems = check_raw_input(jobs, args.jobs if args.submit else None)
+    if problems:
+        print(f"The model output of {len(problems)} of {n_checked} jobs that remap is not complete:")
+        for line in problems:
+            print('  ' + line.replace('\n', '\n  '))
+        if args.submit:
+            raise SystemExit('ERROR: nothing submitted; submit again when the model output is complete')
+        print('WARNING: these jobs would stop at their start')
+    elif n_checked:
+        print(f"The model output of the {n_checked} jobs that remap is complete")
     if args.submit:
         print('Submitting:')
         submit(jobs, os.path.abspath(args.output_dir), args.jobs)

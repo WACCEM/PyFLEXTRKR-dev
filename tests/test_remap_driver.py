@@ -1,8 +1,10 @@
 """
 Tests of the remap step (pyflextrkr/remap_driver.py): the settings, the times of the input files (both conventions of the SCREAM files, the file of one hour
 between them, missing, double and truncated input, noleap), the tasks, the packing, the output files and their names, the output check, the weights
-job of the campaign generator, and the whole step with the real NCO programs on a small grid (skipped where they are not installed).
+job of the campaign generator, the check of the raw files before a submission (check_input, RAW_DIR / --raw-dir of the generator, the command
+check-input), and the whole step with the real NCO programs on a small grid (skipped where they are not installed).
 """
+import datetime
 import json
 import os
 import shutil
@@ -255,6 +257,85 @@ def test_the_generator_refuses_a_wrong_block_and_long_files_for_stitched_months(
 def test_the_template_without_the_step_makes_the_same_jobs_as_before(tmp_path):
     jobs = _campaign(tmp_path, TEMPLATE)
     assert [j["kind"] for j in jobs] == ["track"] * 3 + ["stats"] and not any(yaml.safe_load(open(j["config"])).get("run_remap") for j in jobs)
+
+
+########################################################################################################################
+# The check of the input before a submission (check_input, the generator, the command check-input)
+########################################################################################################################
+def _raw_days(tmp_path, first_day, n_days, skip=()):
+    """Raw files of n_days days of 24 hours (00:00-23:00) from first_day (year, month, day), without the days in skip; returns the paths."""
+    first = cftime.datetime(*first_day, calendar="noleap")
+    days = [first + datetime.timedelta(days=d) for d in range(n_days)]
+    # Loop over the days: one raw file of 24 hours each, except the days that are left out
+    return [_raw_file(tmp_path, (d.year, d.month, d.day, 0), 24) for d in days if (d.month, d.day) not in skip]
+
+
+def test_check_input_counts_the_hours_and_finds_missing_double_and_unwritten_files(tmp_path):
+    files = _raw_days(tmp_path, (2019, 9, 1), 3)
+    config = _config(tmp_path, "20190901.0000", "20190903.2300")
+    # complete: the hours of the period and the files that hold them; a shorter period of the same files
+    assert R.check_input(config, workers=2) == (72, 3)
+    assert R.check_input(config, T("20190902.0000"), T("20190902.0500"), workers=2) == (6, 1)
+    # one hour twice
+    extra = _raw_file(tmp_path, (2019, 9, 2, 23), 2)
+    with pytest.raises(ValueError, match="twice: 2019-09-02 23:00"):
+        R.check_input(config, workers=2)
+    os.remove(extra)
+    # a day missing
+    os.remove(files[1])
+    with pytest.raises(ValueError, match="missing: 2019-09-02 00:00"):
+        R.check_input(config, workers=2)
+    # no file at all for the period
+    with pytest.raises(ValueError, match="no input file"):
+        R.check_input(config, T("20191001.0000"), T("20191001.2300"), workers=2)
+    # a file with holes: its final size, but its blocks not written (as a parallel copy that has not finished); the netCDF header is complete,
+    # so only the blocks on disk show it
+    _raw_file(tmp_path, (2019, 9, 2, 0), 24)
+    with open(files[2], "r+b") as f:
+        f.truncate(os.path.getsize(files[2]) * 20)
+    if os.stat(files[2]).st_blocks * 512 >= 0.95 * os.path.getsize(files[2]):
+        pytest.skip("the file system of tmp_path has no sparse files")
+    with pytest.raises(ValueError, match="holes"):
+        R.check_input(config, workers=2)
+
+
+def test_raw_dir_fills_the_template_and_the_generator_checks_the_raw_files_of_every_job(tmp_path, monkeypatch, capsys):
+    template = _template_with_remap(tmp_path, input_path="RAW_DIR/")
+    periods = G.month_range("2009-01", "2009-02")
+    # without --raw-dir the placeholder is left: refused before a file is written
+    with pytest.raises(SystemExit, match="RAW_DIR"):
+        G.build_campaign(periods, template, str(tmp_path / "out"), str(tmp_path / "in"), str(tmp_path / "root"), account="m9999")
+    jobs = G.build_campaign(periods, template, str(tmp_path / "out"), str(tmp_path / "in"), str(tmp_path / "root"), account="m9999",
+                            raw_dir=str(tmp_path / "raw") + "/")
+    assert [j["name"] for j in jobs] == ["weights", "track200901", "track200902", "stats200901_200902"]
+    assert all(yaml.safe_load(open(j["config"]))["remap"]["input_path"] == str(tmp_path / "raw") + "/" for j in jobs)
+    # the raw files of 1 January to 1 March (the shared seam hour) without 10 February: the February job is not complete
+    _raw_days(tmp_path, (2009, 1, 1), 60, skip=[(2, 10)])
+    n_checked, problems = G.check_raw_input(jobs, workers=2)
+    assert n_checked == 2 and len(problems) == 1 and problems[0].startswith("track200902: ") and "missing: 2009-02-10 00:00" in problems[0]
+    # only the listed jobs are checked (--jobs)
+    assert G.check_raw_input(jobs, names=["track200901", "stats200901_200902"], workers=2) == (1, [])
+    # the command line of the step: the period of one config
+    assert R.main(["check-input", jobs[1]["config"]]) == 0
+    assert "check-input: 745 times of 20090101.0000 to 20090201.0000 in 32 files, complete" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="missing: 2009-02-10 00:00"):
+        R.main(["check-input", jobs[2]["config"]])
+
+    # main of the generator: with --submit nothing is submitted while the raw files are not complete (the submission is replaced, so that a
+    # failure of the check cannot reach sbatch)
+    def no_submit(*args, **kwargs):
+        raise AssertionError("submit was called")
+    monkeypatch.setattr(G, "submit", no_submit)
+    argv = ["generate", "-s", "2009-01", "-e", "2009-02", "-c", template, "-o", str(tmp_path / "out"), "--account", "m9999",
+            "--input-dir", str(tmp_path / "in"), "--root-path", str(tmp_path / "root"), "--raw-dir", str(tmp_path / "raw")]
+    monkeypatch.setattr(sys, "argv", argv + ["--submit"])
+    with pytest.raises(SystemExit, match="nothing submitted"):
+        G.main()
+    # without --submit the same check is a warning
+    monkeypatch.setattr(sys, "argv", argv)
+    assert G.main() == 0
+    out = capsys.readouterr().out
+    assert "The model output of 1 of 2 jobs that remap is not complete" in out and "WARNING" in out and "Nothing submitted" in out
 
 
 ########################################################################################################################

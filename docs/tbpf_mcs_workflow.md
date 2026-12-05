@@ -63,13 +63,13 @@ Every box is one kind of job or step; **click a step name** to open its source f
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontSize": "20px", "lineColor": "#4b5563", "primaryTextColor": "#111111", "edgeLabelBackground": "#ffffff"}, "flowchart": {"htmlLabels": true, "nodeSpacing": 40, "rankSpacing": 10, "padding": 22, "diagramPadding": 0, "curve": "basis", "wrappingWidth": 700, "subGraphTitleMargin": {"top": 2, "bottom": 4}}}}%%
 flowchart TB
-  IN["<b>Input:</b> hourly Tb or OLR + precipitation files"]
+  IN["<b>Input:</b> hourly Tb or OLR + precipitation files,<br/>or the raw model output (optional remap step)"]
   subgraph single["&nbsp;"]
     TITLE["<b style='font-size:20px;color:#111111'>Single-node: one job per month (multiple jobs, all at once)</b>"]
-    T1["track job<br/>month <b>1</b> (1 node)<br/><a href='../pyflextrkr/idfeature_driver.py' style='color:inherit;text-decoration:underline dotted'>idfeature</a>,<br/><a href='../pyflextrkr/tracksingle_driver.py' style='color:inherit;text-decoration:underline dotted'>tracksingle</a>,<br/><a href='../pyflextrkr/gettracks.py' style='color:inherit;text-decoration:underline dotted'>gettracks</a>"]
-    T2["track job<br/>month <b>2</b> (1 node)<br/><a href='../pyflextrkr/idfeature_driver.py' style='color:inherit;text-decoration:underline dotted'>idfeature</a>,<br/><a href='../pyflextrkr/tracksingle_driver.py' style='color:inherit;text-decoration:underline dotted'>tracksingle</a>,<br/><a href='../pyflextrkr/gettracks.py' style='color:inherit;text-decoration:underline dotted'>gettracks</a>"]
+    T1["track job<br/>month <b>1</b> (1 node)<br/>[<a href='../pyflextrkr/remap_driver.py' style='color:inherit;text-decoration:underline dotted'>remap</a>,]<br/><a href='../pyflextrkr/idfeature_driver.py' style='color:inherit;text-decoration:underline dotted'>idfeature</a>,<br/><a href='../pyflextrkr/tracksingle_driver.py' style='color:inherit;text-decoration:underline dotted'>tracksingle</a>,<br/><a href='../pyflextrkr/gettracks.py' style='color:inherit;text-decoration:underline dotted'>gettracks</a>"]
+    T2["track job<br/>month <b>2</b> (1 node)<br/>[<a href='../pyflextrkr/remap_driver.py' style='color:inherit;text-decoration:underline dotted'>remap</a>,]<br/><a href='../pyflextrkr/idfeature_driver.py' style='color:inherit;text-decoration:underline dotted'>idfeature</a>,<br/><a href='../pyflextrkr/tracksingle_driver.py' style='color:inherit;text-decoration:underline dotted'>tracksingle</a>,<br/><a href='../pyflextrkr/gettracks.py' style='color:inherit;text-decoration:underline dotted'>gettracks</a>"]
     DOTS["<b>...</b>"]
-    TN["track job<br/>month <b>N</b> (1 node)<br/><a href='../pyflextrkr/idfeature_driver.py' style='color:inherit;text-decoration:underline dotted'>idfeature</a>,<br/><a href='../pyflextrkr/tracksingle_driver.py' style='color:inherit;text-decoration:underline dotted'>tracksingle</a>,<br/><a href='../pyflextrkr/gettracks.py' style='color:inherit;text-decoration:underline dotted'>gettracks</a>"]
+    TN["track job<br/>month <b>N</b> (1 node)<br/>[<a href='../pyflextrkr/remap_driver.py' style='color:inherit;text-decoration:underline dotted'>remap</a>,]<br/><a href='../pyflextrkr/idfeature_driver.py' style='color:inherit;text-decoration:underline dotted'>idfeature</a>,<br/><a href='../pyflextrkr/tracksingle_driver.py' style='color:inherit;text-decoration:underline dotted'>tracksingle</a>,<br/><a href='../pyflextrkr/gettracks.py' style='color:inherit;text-decoration:underline dotted'>gettracks</a>"]
   end
   subgraph multi["<b style='font-size:20px;color:#111111'>Multi-node: one stats job per chunk of months (1 job, 4 nodes for a year)</b>"]
     ST["stats job per chunk of months<br/><a href='../runscripts/link_period_folders.py' style='color:inherit;text-decoration:underline dotted'>links</a>, <b><a href='../runscripts/stitch_tracknumbers.py' style='color:inherit;text-decoration:underline dotted'>stitch</a></b> track numbers"]
@@ -139,7 +139,8 @@ the steps whose `run_<step>` flags are on, for the dates of the config, with no 
 
 1. **Environment.** The python of the `pyflex26.3` environment (`/global/common/software/m1867/python/pyflex26.3` on Perlmutter), with this checkout,
    Dask, xarray, pyarrow. Check: `python -c "import pyflextrkr.rowstats, pyflextrkr.step_outputs, pyflextrkr.rainmap_driver"`.
-2. **Templates.** [config_mcs_tbpf_e3sm_0p1deg_template.yml](../config/config_mcs_tbpf_e3sm_0p1deg_template.yml) (config), [slurm_tbpf_mcstracking_track.sh](../config/slurm_tbpf_mcstracking_track.sh)
+2. **Templates.** [config_mcs_tbpf_e3sm_0p1deg_template.yml](../config/config_mcs_tbpf_e3sm_0p1deg_template.yml) (config; for raw model output that is remapped
+   first: [config_mcs_tbpf_scream_ne1024pg2_0p1deg_template.yml](../config/config_mcs_tbpf_scream_ne1024pg2_0p1deg_template.yml)), [slurm_tbpf_mcstracking_track.sh](../config/slurm_tbpf_mcstracking_track.sh)
    (one node, a Dask LocalCluster started by the run script) and [slurm_tbpf_mcstracking_stats_multinode.sh](../config/slurm_tbpf_mcstracking_stats_multinode.sh) (a Dask
    scheduler and workers on several nodes, `run_parallel: 2`). The generator fills them.
 3. **Run script.** [run_mcs_tbpf_unified.py](../runscripts/run_mcs_tbpf_unified.py): every step goes through `run_step` (timing, optional skip of completed steps, check of the
@@ -148,15 +149,16 @@ the steps whose `run_<step>` flags are on, for the dates of the config, with no 
 ## Templates and the generator
 
 ```
-config template (STARTDATE, ENDDATE, YEAR-MONTH, INPUT_DIR, TRACK_DIR)  ──┐
-slurm templates (@TOKENS@)                                              ──┼─> generator ──> <out>/config_..._track<YYYYMM>.yml, slurm_track<YYYYMM>.sh
-run script                                                              ──┘                  <out>/config_..._stats<first>_<last>.yml, slurm_stats...sh
-                                                                                            (--submit: sbatch with the dependencies)
+config template (STARTDATE, ENDDATE, YEAR-MONTH, RAW_DIR, INPUT_DIR, TRACK_DIR)  ──┐
+slurm templates (@TOKENS@)                                                       ──┼─> generator ──> <out>/config_..._track<YYYYMM>.yml, slurm_track<YYYYMM>.sh
+run script                                                                       ──┘                  <out>/config_..._stats<first>_<last>.yml, slurm_stats...sh
+                                                                                                     (--submit: sbatch with the dependencies)
 ```
 
 | file | use | notes |
 |---|---|---|
 | [config_mcs_tbpf_e3sm_0p1deg_template.yml](../config/config_mcs_tbpf_e3sm_0p1deg_template.yml) | config template of the E3SM 0.1 degree global tracking | the thresholds of [config_mcs_tbpf_imergv7_mcsmip.yml](../config/config_mcs_tbpf_imergv7_mcsmip.yml); `robustmcs_definition`, `stats_format: rows`, `run_rainmap: True`, `run_trackpcp: False` |
+| [config_mcs_tbpf_scream_ne1024pg2_0p1deg_template.yml](../config/config_mcs_tbpf_scream_ne1024pg2_0p1deg_template.yml) | config template of raw SCREAM output (ne1024pg2, hourly `1hi.INSTANT` files), remapped to 0.1 degree 60S-60N by the remap step of every track job | the E3SM template with `run_remap: True` and a filled `remap` block: conservative weights made with the MPI build of ESMF, `int32` with the measured scale factors, one file per hour; the placeholder `RAW_DIR`. The example for a new model data set ([A new model data set](#a-new-model-data-set)) |
 | [config_mcs_tbpf_imergv7_global_template.yml](../config/config_mcs_tbpf_imergv7_global_template.yml) | config template of the global combined Tb + IMERG V07B tracking | the E3SM template with the IMERG data keys (`clouddatasource: gpmirimerg`, `idclouds_minute: 00`, `tb_varname: Tb`, `pcp_varname: precipitation`, `databasename: merg_`): a campaign of each differs only in the data |
 | [slurm_tbpf_mcstracking_track.sh](../config/slurm_tbpf_mcstracking_track.sh) | slurm template, one node | track jobs, the plain job of one month, a stats job on one node; `run_parallel: 1`, `nprocesses` of the config |
 | [slurm_tbpf_mcstracking_stats_multinode.sh](../config/slurm_tbpf_mcstracking_stats_multinode.sh) | slurm template of a stats job on several nodes | a Dask scheduler on the first node and 64 workers per node; the communication timeouts of the production scripts |
@@ -168,7 +170,8 @@ Placeholders of the config template (replaced where they stand in a value; a com
 |---|---|
 | `STARTDATE`, `ENDDATE` | `YYYYMMDD.HHMM` of the period of the job; the first of the month and of the next month for a month |
 | `YEAR-MONTH` | `YYYY-MM`: the template has `tracking_path_name: tracking/YEAR-MONTH`, so each month has its own folder of cloudid and track files |
-| `INPUT_DIR`, `TRACK_DIR` | `--input-dir` and `--root-path` (the input data and `root_path` of the outputs) |
+| `INPUT_DIR`, `TRACK_DIR` | `--input-dir` and `--root-path` (the input data of idfeature, i.e. the remapped files with the remap step, and `root_path` of the outputs) |
+| `RAW_DIR` | `--raw-dir`: the raw model output that the remap step reads (`input_path` of the `remap` block); a template with `run_remap: True` and this placeholder stops the generator without the option |
 
 The slurm templates have `@ACCOUNT@`, `@QOS@`, `@JOB_NAME@`, `@NODES@`, `@WALLCLOCK@`, `@MAIL_LINES@`, `@PYTHON_ENV@`, `@ENV_LINES@` (`--pin-code`), `@PRELUDE@` (the links and the stitching of a stats job),
 `@RUN_SCRIPT@`, `@CONFIG@`, `@WORKERS_PER_NODE@`, `@CPUS_PER_WORKER@` and `@WORKER_MEMORY@`; a placeholder that is left stops the generator. No e-mail address or account is written in the
@@ -179,6 +182,7 @@ files: they come from the options.
 | `-s`, `-e` | first and last month, `YYYY-MM`; the end date of a month is the start date of the next one, so neighbouring months share the input file of that instant |
 | `-c`, `-o` | config template, output folder (written with a `logs/` folder) |
 | `--input-dir`, `--root-path` | replace `INPUT_DIR` and `TRACK_DIR`; one root per campaign, never one that already holds another run of the same months (a WARNING is printed for a month folder that has files) |
+| `--raw-dir` | replaces `RAW_DIR`: the folder of the raw model output of the remap step. The generator then checks that output (below) |
 | `--account`, `--qos`, `--mail-user` | Slurm account (required), QOS (default `regular`), the address for the job mails (default: none) |
 | `--seam-offset-minutes N` | minutes by which the time of a cloudid file is later than the time in the name of its input file (default 0; 30 for the IMERG combined files); the end date of a month is then the start date of the next one plus this ([Seams](#seams-and-the-time-of-the-cloudid-files)) |
 | `--chunk-months N` | months per chunk, stitched inside a chunk (default 12: a year is one chunk; 1: plain monthly jobs; several years need 24 or more, 12 cuts at the year boundaries) |
@@ -191,7 +195,17 @@ files: they come from the options.
 | `--submit`, `--jobs NAME ...` | submit (and append every job with its id and the ids it waits for to `submissions.jsonl` in the output folder); only the named jobs (the jobs they need that are not listed are taken as finished) |
 
 Before the first file is written the generator checks the template: the placeholders in `startdate`, `enddate` and `tracking_path_name`, and, with `run_robustmcs` on, `robustmcs_definition` and the keys of
-its definition. Every generated config can be read with `load_config` (the tests do that).
+its definition; with `run_remap` on, the `remap` block (and that `RAW_DIR` was replaced). Every generated config can be read with `load_config` (the tests do that).
+
+With `run_remap` on, the generator also checks the raw model output of every job that remaps, after the files are written: every hour of the period of the job must be in the raw files once, and no
+file may be truncated or have holes (`remap_driver.check_input`; a file that `hsi` or `htar` is still writing has its final size before all its blocks are written). A track job checks the same at its
+start, but only after its queue wait. The missing hours are printed; with `--submit` nothing is submitted until the output is complete (with `--jobs`, only the listed jobs are checked):
+
+```
+The model output of 2 of 2 jobs that remap is not complete:
+  track201908: the input does not have every time of 2019-08-01 00:00 to 2019-09-01 00:00 once (31 input files looked at):
+    missing: 2019-08-19 01:00, 2019-08-19 02:00, ... 
+```
 
 ## Where the outputs go
 
@@ -338,6 +352,18 @@ The raw output of E3SM and SCREAM is on the cubed sphere (one `ncol` dimension),
 (`ncremap`) and then runs idfeature on the result. The same step works for any source grid that has a SCRIP file and for lat-lon input (`src_grid_file: null`: NCO infers the grid), and for any regular lat-lon destination.
 Without the key nothing changes.
 
+The example is [config_mcs_tbpf_scream_ne1024pg2_0p1deg_template.yml](../config/config_mcs_tbpf_scream_ne1024pg2_0p1deg_template.yml) (raw SCREAM ne1024pg2 output to 0.1 degree, 60S-60N); a campaign of it:
+
+```bash
+cd config
+python generate_tbpf_mcstracking_scripts.py -s 2019-09 -e 2019-10 -c config_mcs_tbpf_scream_ne1024pg2_0p1deg_template.yml -o campaign_scream \
+    --raw-dir /pscratch/.../run/1hi.INSTANT --input-dir /pscratch/.../remap_0.1deg --root-path /pscratch/.../mcs \
+    --account <account> --track-time 02:00:00 --stats-nodes 4 --profile-dir /pscratch/.../mcs/profile --pin-code
+# the job list and the check of the raw files are printed; then the same command with --submit
+```
+
+The keys of the block (a sketch: a variable can also be the sum of two raw variables, as PRECC+PRECL of E3SM):
+
 ```yaml
 run_remap: True
 remap:
@@ -377,6 +403,7 @@ All the variables must be in the same raw files: a run that has the OLR and the 
 What the step checks and does:
 
 - Before any work, every hour of the period must be in the raw files once and no file may be truncated (a copy that has not finished). Otherwise the step stops with the list of the missing hours.
+  The generator checks the same before it submits (and also looks for files with holes); by hand, for the period of a config: `python -m pyflextrkr.remap_driver check-input config.yml`.
 - The weights are made if they do not exist. In a campaign the generator writes a `weights` job for that, which the track jobs wait for; if the file exists there is no such job. By hand:
   `python -m pyflextrkr.remap_driver make-weights config.yml`.
 - An output file appears under its name when it is complete, and a file that exists is not made again: submit a job that ran out of time again. Files that were made with other settings stop the step.
@@ -407,6 +434,49 @@ The next step, idfeature, on two days of these files (48 hours, 128 workers, one
 packing makes no measurable difference there. With `output_hours: 24` idfeature **failed** (`KilledWorker`): the 3.7 GB of memory of a worker are not enough for a file of 24 hours. Keep 1 for grids of this size, or use fewer workers.
 
 The values in the files are those of the weights applied with numpy to the raw fields, within half a scale factor, and the area means before and after agree (OLR 1e-8, precipitation 3e-5 relative).
+
+### A new model data set
+
+The steps for model output on a grid that has not been tracked before. Copy the template that is closest ([config_mcs_tbpf_scream_ne1024pg2_0p1deg_template.yml](../config/config_mcs_tbpf_scream_ne1024pg2_0p1deg_template.yml) for E3SM / SCREAM output on the cubed sphere) and go through them in order:
+
+1. **The raw files.** All the variables must be in the same files (one history stream). `ncdump -h` of one file: the names and units of OLR and precipitation, the time coordinate and its calendar
+   (`noleap` for E3SM and SCREAM: set `calendar: noleap`, [Leap years](#leap-years-and-the-calendar-of-the-data)). `input_pattern` with `%Y`, `%m`, `%d` opens only the files near the period of a job;
+   which hours a file holds is read from its time coordinate.
+2. **The grids.** `src_grid_file`: the SCRIP file of the model grid (the E3SM grids on Perlmutter: `/global/cfs/cdirs/e3sm/mapping/grids/`, e.g. `ne1024pg2_scrip_20221011.nc`). `dst_grid_file`: a file with
+   1-D `lat` and `lon` of the tracking grid; the land mask of the tracking (`landmask_filename`) is enough, and the remapped files then have the grid of the land mask.
+3. **The variables.** `out` is the name in the remapped files, so `olr_varname` and `pcp_varname` are the `out` names; `expr` a raw variable or a sum (`PRECC+PRECL`). `pcp_convert_factor`
+   converts the raw unit to mm/h (`3600000.0` for m/s, `3600.0` for kg m-2 s-1). With `pack: int32` every variable needs a `scale_factor`: the step stops if a value does not fit, and the scale factor is the
+   precision (0.01 W/m2; 1.0e-10 m/s = 0.00036 mm/h). `mask_all_zero: True` for precipitation if the first hour of the run is all zeros (a run that starts from rest).
+4. **The weights.** The generator writes a `weights` job if the map file is not in `map_dir`. For a grid of millions of cells the serial ESMF fails ([Very large grids](#the-remap-step)): set
+   `weight_env_script` and `weight_command_prefix` as in the template. By hand, on a compute node: `python -m pyflextrkr.remap_driver make-weights config.yml`.
+5. **A pilot of a few days.** A config with the dates of 2-3 days and only `run_remap` and `run_idfeature` on, run on one node. Look at `remap_report.json` (the ranges of the values, the times with a field of
+   zeros, missing values), and at one remapped field next to the raw one.
+6. **The campaign.** The generator with `--raw-dir`, `--input-dir` (where the remapped files are written: about 8.7 MB per hour at 0.1 degree 60S-60N with `int32`, 6.3 GB per month), `--root-path`,
+   `--pin-code` and `--profile-dir`. Read the printed check of the raw files; when it says complete, the same command with `--submit`.
+
+### Why `conserve`: the measured effect of the method
+
+OLR and precipitation are fluxes, and the method of the remapping changes the precipitation features. September 2019 of SCREAMv1 Cess2 P4K (ne1024pg2, 721 hours) was remapped to 0.1 degree twice and
+tracked twice with the same config: with this step (`conserve`: every 0.1 degree pixel is the area mean of the model cells inside it), and with the method of the first tracking of the Cess2 P0K run
+(Delaunay interpolation to HEALPix zoom 9, the weighted mean of the 3 nearest model cells, then the HEALPix cell nearest to every 0.1 degree pixel). 60S-60N, difference of the second from the first (2026-12-04):
+
+| quantity | `conserve` | Delaunay + nearest | difference |
+|---|---|---|---|
+| mean rain [mm/day] | 3.571 | 3.571 | 0.0 % |
+| mean OLR [W/m2] | 258.93 | 258.93 | 0.0 % |
+| area with rain > 2 mm/h [%] | 1.42 | 1.34 | -5.5 % |
+| share of the rain from > 10 mm/h [%] | 45.1 | 49.7 | +10.2 % |
+| P99 of the wet pixels (> 0.1 mm/h) [mm/h] | 28.7 | 33.7 | +17.5 % |
+| P99.9 of the wet pixels [mm/h] | 60.6 | 70.4 | +16.1 % |
+| number of robust MCSs | 4,581 | 4,596 | +0.3 % |
+| area of the largest PF of a robust MCS [km2] | 13,530 | 12,192 | -9.9 % |
+| mean rain rate of the largest PF [mm/h] | 11.26 | 12.42 | +10.3 % |
+| rain volume of a robust MCS [km2 mm/h] | 337,195 | 339,688 | +0.7 % |
+| speed of a robust MCS [m/s] | 11.90 | 12.58 | +5.7 % |
+| MCS share of the precipitation [%] | 48.2 | 48.5 | +0.6 % |
+
+The means and totals agree within 1 %. The interpolated fields keep the point values of the 3 km grid, so their rain is more intense and their PFs smaller. The rain rates, PF sizes and speeds of two
+data sets can therefore only be compared when both were remapped with the same method; `conserve` is the default.
 
 ## Reading the outputs
 
@@ -759,8 +829,9 @@ few GB of statistics, rain maps and `trackpcp` tables (the 3 days have 0.9 milli
 | [runscripts/link_period_folders.py](../runscripts/link_period_folders.py), [runscripts/stitch_tracknumbers.py](../runscripts/stitch_tracknumbers.py) | links to the files of the months in one folder, stitching of the track numbers |
 | [config/generate_tbpf_mcstracking_scripts.py](../config/generate_tbpf_mcstracking_scripts.py) | the generator of the configs and the Slurm scripts of a campaign |
 | [config/config_mcs_tbpf_e3sm_0p1deg_template.yml](../config/config_mcs_tbpf_e3sm_0p1deg_template.yml) | the E3SM 0.1 degree config template |
+| [config/config_mcs_tbpf_scream_ne1024pg2_0p1deg_template.yml](../config/config_mcs_tbpf_scream_ne1024pg2_0p1deg_template.yml) | the config template of raw SCREAM output with the remap step (the example of the step) |
 | [config/slurm_tbpf_mcstracking_track.sh](../config/slurm_tbpf_mcstracking_track.sh), [config/slurm_tbpf_mcstracking_stats_multinode.sh](../config/slurm_tbpf_mcstracking_stats_multinode.sh) | the Slurm templates |
-| [pyflextrkr/remap_driver.py](../pyflextrkr/remap_driver.py) | the remap step: weights, remapping, packing, the check of the input times |
+| [pyflextrkr/remap_driver.py](../pyflextrkr/remap_driver.py) | the remap step: weights, remapping, packing, the check of the input times; the commands `make-weights` and `check-input` |
 | [pyflextrkr/step_outputs.py](../pyflextrkr/step_outputs.py) | the checks of the step outputs, `run_step` |
 | [pyflextrkr/identifymcs_tb_rows.py](../pyflextrkr/identifymcs_tb_rows.py), [pyflextrkr/matchtbpf_rows.py](../pyflextrkr/matchtbpf_rows.py), [pyflextrkr/robustmcs_rows.py](../pyflextrkr/robustmcs_rows.py) | the row-table versions of the Tb MCS, PF matching and robust MCS steps |
 | [pyflextrkr/rowstats.py](../pyflextrkr/rowstats.py) | the row tables (with the small [tracks, times, n] variables) |

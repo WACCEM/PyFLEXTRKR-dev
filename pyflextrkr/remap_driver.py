@@ -43,6 +43,11 @@ Only the weights (a job of its own in a campaign, so that the jobs of the months
 
     python -m pyflextrkr.remap_driver make-weights config.yml
 
+Only the check of the input files of the period of a config (every time once, no file truncated or with holes; check_input, which the campaign
+generator runs for every job that remaps before it submits):
+
+    python -m pyflextrkr.remap_driver check-input config.yml
+
 Author: Zhe Feng | zhe.feng@pnnl.gov
 """
 import argparse
@@ -727,6 +732,51 @@ def find_times(infos, start_basetime, end_basetime, step_seconds):
     return [(t, *where[t]) for t in expected]
 
 
+def check_input(config, start_basetime=None, end_basetime=None, workers=8, min_disk_fraction=0.95):
+    """
+    Is the model output of a period complete? Every time of the period must be in the input once, no file may be truncated and no file may have
+    holes. The check that the campaign generator runs before it submits, and `python -m pyflextrkr.remap_driver check-input config.yml`.
+
+    The step itself (remap_driver) checks the same, without the holes: a file that a parallel copy (e.g. hsi / htar from HPSS) is still writing
+    can have its final size while some of its blocks are not written yet, and only the blocks on disk show it. That test is not in the step,
+    because a file system that compresses files has fewer blocks than bytes for a complete file too; here it only stops a submission.
+
+    Args:
+        config: dictionary
+            Config with the block remap and datatimeresolution; the raw YAML mapping is enough when both times are given, otherwise a config of
+            ft_utilities.load_config (start_basetime, end_basetime).
+        start_basetime, end_basetime: int (default: None = those of the config)
+            Period [s since 1970], both ends included.
+        workers: int (default: 8)
+            Processes that open the files.
+        min_disk_fraction: float (default: 0.95)
+            A file whose blocks on disk hold less than this fraction of its size has holes.
+
+    Returns:
+        n_times, n_files: int
+            The times of the period, and the input files that hold them.
+
+    Raises:
+        ValueError: no input file, a file with holes, or a time missing or twice or a file truncated (find_times); the message has the list.
+    """
+    settings = remap_settings(config)
+    start = int(config["start_basetime"] if start_basetime is None else start_basetime)
+    end = int(config["end_basetime"] if end_basetime is None else end_basetime)
+    # The files that can have times of the period
+    files = input_files(settings, start, end)
+    if not files:
+        raise ValueError(f"no input file {os.path.join(settings['input_path'], settings['input_pattern'])} for the period")
+    # Files with holes: fewer bytes in the blocks on disk than the size of the file says
+    holes = [f for f in files if os.stat(f).st_blocks * 512 < min_disk_fraction * os.path.getsize(f)]
+    if holes:
+        raise ValueError(f"{len(holes)} of {len(files)} input files are not completely written (holes), e.g. " + ", ".join(holes[:5]))
+    # The time coordinate of every file (a process pool), then the place of every time of the period
+    with make_pool(max(1, min(workers, len(files)))) as pool:
+        infos = list(pool.map(scan_file, files, [settings["time_name"]] * len(files), chunksize=1))
+    index = find_times(infos, start, end, int(round(float(config["datatimeresolution"]) * 3600)))
+    return len(index), len({e[1] for e in index})
+
+
 ########################################################################################################################
 # Output files and tasks
 ########################################################################################################################
@@ -1267,21 +1317,33 @@ def check_outputs(config):
 
 def main(argv=None):
     """
-    Command line: make the weights of a config.
+    Command line: make the weights of a config (make-weights), or check the model output of its period (check-input).
 
     Args:
         argv: list of strings (default: None = sys.argv)
 
     Returns:
         status: int
+            0; the errors end the program with their message (sys.exit).
     """
     from pyflextrkr.ft_utilities import load_config, setup_logging
-    parser = argparse.ArgumentParser(description="Make the weights of the remap block of a tracking config (if they do not exist)")
-    parser.add_argument("action", choices=["make-weights"])
+    parser = argparse.ArgumentParser(description="make-weights: make the weights of the remap block of a tracking config (if they do not exist). "
+                                                 "check-input: is the model output of the period of the config complete (every time once, no file "
+                                                 "truncated or with holes)?")
+    parser.add_argument("action", choices=["make-weights", "check-input"])
     parser.add_argument("config", help="config file")
     args = parser.parse_args(argv)
     setup_logging()
     config = load_config(args.config, make_dirs=False)
+    # check-input: only the input files are read
+    if args.action == "check-input":
+        try:
+            n_times, n_files = check_input(config)
+        except ValueError as err:
+            sys.exit(f"check-input: {err}")
+        print(f"check-input: {n_times} times of {config['startdate']} to {config['enddate']} in {n_files} files, complete")
+        return 0
+    # make-weights: the weights files that do not exist, made with the first input file of the period (the source grid)
     try:
         settings = remap_settings(config)
         files = input_files(settings, config["start_basetime"], config["end_basetime"])

@@ -1,7 +1,8 @@
 """
 Tests of config/generate_tbpf_mcstracking_scripts.py: the months and their shared seams, the editing of the config text, the run flags of
 the three kinds of jobs, the files of a campaign for the E3SM template (job list, dependencies, links and stitching in front of the stats
-job, tokens of the slurm scripts, configs that load_config accepts), the checks of the template, and the submission (a stand-in sbatch).
+job, tokens of the slurm scripts, configs that load_config accepts), the SCREAM template with the remap step (RAW_DIR), the checks of the
+template, and the submission (a stand-in sbatch).
 Nothing is submitted.
 """
 import json
@@ -21,6 +22,7 @@ from pyflextrkr.ft_utilities import load_config  # noqa: E402
 
 TEMPLATE = os.path.join(REPO, "config", "config_mcs_tbpf_e3sm_0p1deg_template.yml")
 IMERG_TEMPLATE = os.path.join(REPO, "config", "config_mcs_tbpf_imergv7_global_template.yml")
+SCREAM_TEMPLATE = os.path.join(REPO, "config", "config_mcs_tbpf_scream_ne1024pg2_0p1deg_template.yml")
 
 
 def _campaign(tmp_path, start="2009-01", end="2009-12", template=TEMPLATE, **kwargs):
@@ -209,6 +211,40 @@ def test_the_imerg_and_the_e3sm_templates_differ_only_in_the_data_keys():
     assert (e3sm["calendar"], imerg["calendar"]) == ("noleap", "standard")
 
 
+def test_the_scream_template_is_the_e3sm_template_with_the_remap_step_on():
+    # the same thresholds and steps as the E3SM template: only the data keys and the remap step differ
+    scream, e3sm = (yaml.safe_load(_read(p)) for p in (SCREAM_TEMPLATE, TEMPLATE))
+    assert {k for k in set(scream) | set(e3sm) if scream.get(k) != e3sm.get(k)} == {
+        "databasename", "olr_varname", "pcp_varname", "clouddatasource", "clouddata_subdir_format", "landmask_filename", "run_remap", "remap"}
+    assert scream["run_remap"] is True and scream["calendar"] == "noleap" and scream["pcp_convert_factor"] == 3.6e6
+    # the remapped files are the input of idfeature: the output names of the remap block are the variable names of the tracking
+    sys.path.insert(0, REPO)
+    from pyflextrkr.remap_driver import remap_settings, map_paths
+    settings = remap_settings(dict(scream, remap=dict(scream["remap"], input_path="/raw/")))
+    assert [v["out"] for v in settings["variables"]] == [scream["olr_varname"], scream["pcp_varname"]]
+    assert (settings["default_method"], settings["pack"], settings["output_hours"]) == ("conserve", "int32", 1)
+    assert os.path.basename(map_paths(settings)["conserve"]) == "map_ne1024pg2_to_imerg_0.1deg_60S-60N_conserve.nc"
+    # the destination grid is the land mask of the tracking
+    assert settings["dst_grid_file"] == scream["landmask_filename"]
+
+
+def test_a_scream_campaign_needs_the_raw_folder_and_its_configs_load(tmp_path):
+    with pytest.raises(SystemExit, match="RAW_DIR"):
+        _campaign(tmp_path, start="2019-09", end="2019-10", template=SCREAM_TEMPLATE)
+    jobs = _campaign(tmp_path, start="2019-09", end="2019-10", template=SCREAM_TEMPLATE, raw_dir=str(tmp_path / "raw"))
+    # a weights job only where the weights file does not exist (it does on Perlmutter)
+    names = [j["name"] for j in jobs if j["kind"] != "weights"]
+    assert names == ["track201909", "track201910", "stats201909_201910"]
+    for job in jobs:
+        values = " ".join(_strings(yaml.safe_load(_read(job["config"]))))
+        assert not re.search(r"STARTDATE|ENDDATE|YEAR-MONTH|INPUT_DIR|TRACK_DIR|RAW_DIR", values), job["config"]
+        config = load_config(job["config"], make_dirs=False)
+        assert config["remap"]["input_path"] == str(tmp_path / "raw") + "/" and config["clouddata_path"].startswith(str(tmp_path / "input"))
+        # the track jobs remap their month, the stats job reads the remapped files (the weights job runs make-weights, not the run script)
+        if job["kind"] != "weights":
+            assert config["run_remap"] is (job["kind"] == "track")
+
+
 def test_an_imerg_campaign_has_the_same_jobs_without_a_seam_offset_and_its_configs_load(tmp_path):
     jobs = _campaign(tmp_path, start="2019-01", end="2019-12", template=IMERG_TEMPLATE, stats_nodes=4, profile_dir=str(tmp_path / "profile"))
     assert [j["name"] for j in jobs] == [f"track2019{m:02d}" for m in range(1, 13)] + ["stats201901_201912"]
@@ -226,7 +262,7 @@ def test_no_placeholder_is_left_in_any_file_and_the_configs_load(tmp_path):
         # the slurm script has no @TOKEN@ left, the config no placeholder in any value (the comments of the template name them)
         assert not re.search(r"@[A-Z_]+@", _read(job["script"])), job["script"]
         values = " ".join(_strings(yaml.safe_load(_read(job["config"]))))
-        assert not re.search(r"STARTDATE|ENDDATE|YEAR-MONTH|INPUT_DIR|TRACK_DIR", values), job["config"]
+        assert not re.search(r"STARTDATE|ENDDATE|YEAR-MONTH|INPUT_DIR|TRACK_DIR|RAW_DIR", values), job["config"]
         # load_config reads the config the way the run script does (the output folders are not made)
         config = load_config(job["config"], make_dirs=False)
         assert config["feature_type"] == "tb_pf" and config["tracking_outpath"].startswith(str(tmp_path / "root"))
