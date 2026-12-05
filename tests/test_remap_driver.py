@@ -107,10 +107,25 @@ def test_the_time_coordinate_decides_not_the_name_of_the_file(tmp_path):
     assert index[24] == (T("20190930.0000"), one, 0)
     # the seam hour is the last of the file of the day before
     assert index[-1][1].endswith("raw.2019-09-30-03600.nc") and index[-1][2] == 23
-    # the files that are opened are those near the period: the days of the period and one day more at both ends
+    # the files that are opened are those near the period: the days of the period, two days more before it and one day more after it
+    _raw_file(tmp_path, (2019, 9, 26, 0), 24)
     s = R.remap_settings({"remap": _block(tmp_path)})
-    assert len(R.input_files(s, T("20190930.0000"), T("20190930.0600"))) == 4
-    assert len(R.input_files(dict(s, input_pattern="raw.*.nc"), T("20190930.0000"), T("20190930.0600"))) == 5
+    assert len(R.input_files(s, T("20190930.0000"), T("20190930.0600"))) == 5
+    assert len(R.input_files(dict(s, input_pattern="raw.*.nc"), T("20190930.0000"), T("20190930.0600"))) == 6
+
+
+def test_a_noleap_run_finds_the_first_hour_of_march_in_the_file_of_28_february(tmp_path):
+    # SCREAM files after a restart hold 01:00 to 24:00 of their day; the model calendar (noleap) has no 29 February 2020, so the hour
+    # 1 March 00:00 is the last of the file of 28 February (the P4K track job of March 2020 failed on this, 2026-12-04)
+    for day in ((2020, 2, 25), (2020, 2, 27), (2020, 2, 28), (2020, 3, 1), (2020, 3, 2)):
+        _raw_file(tmp_path, (*day, 1), 24)
+    s = R.remap_settings({"remap": _block(tmp_path)})
+    files = R.input_files(s, T("20200301.0000"), T("20200302.0000"))
+    # the Gregorian days 28 February .. 3 March: the file of 28 February, not those of 25 and 27 February
+    assert [os.path.basename(f) for f in files] == ["raw.2020-02-28-03600.nc", "raw.2020-03-01-03600.nc", "raw.2020-03-02-03600.nc"]
+    # every hour of the period once; the first is the last hour of the file of 28 February
+    index = R.find_times([R.scan_file(f, "time") for f in files], T("20200301.0000"), T("20200302.0000"), 3600)
+    assert len(index) == 25 and index[0][1].endswith("raw.2020-02-28-03600.nc") and index[0][2] == 23
 
 
 def test_missing_double_and_truncated_input_stops_with_the_list(tmp_path):

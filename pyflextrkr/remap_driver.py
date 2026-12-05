@@ -600,15 +600,17 @@ def input_files(settings, start_basetime, end_basetime):
 
     Returns:
         files: list of strings
-            Sorted. With strftime fields in the pattern: the files of the days of the period, one day more at both ends (the files of some
-            runs have the hours 01:00 to 24:00 of their day). Without: all the files of the pattern.
+            Sorted. With strftime fields in the pattern: the files of the days of the period, two days more before it and one day more after
+            it. The files of some runs have the hours 01:00 to 24:00 of their day, so the first hour of the period is in the file of the day
+            before; the days are counted in the Gregorian calendar, and a run with the noleap calendar has no file of 29 February: in a leap
+            year its first hour of 1 March is in the file of 28 February, two Gregorian days before. Without: all the files of the pattern.
     """
     pattern = os.path.join(settings["input_path"], settings["input_pattern"])
     if "%" not in pattern:
         return sorted(glob.glob(pattern))
     first, last = (dt.datetime.fromtimestamp(float(t), tz=dt.timezone.utc).date() for t in (start_basetime, end_basetime))
-    # Loop over the days; days of the same month or year give the same pattern
-    patterns = {(first + dt.timedelta(days=d)).strftime(pattern) for d in range(-1, (last - first).days + 2)}
+    # Loop over the days, from two days before the period (see above) to one day after it; days of the same month or year give the same pattern
+    patterns = {(first + dt.timedelta(days=d)).strftime(pattern) for d in range(-2, (last - first).days + 2)}
     return sorted({f for p in patterns for f in glob.glob(p)})
 
 

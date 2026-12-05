@@ -440,8 +440,8 @@ The values in the files are those of the weights applied with numpy to the raw f
 The steps for model output on a grid that has not been tracked before. Copy the template that is closest ([config_mcs_tbpf_scream_ne1024pg2_0p1deg_template.yml](../config/config_mcs_tbpf_scream_ne1024pg2_0p1deg_template.yml) for E3SM / SCREAM output on the cubed sphere) and go through them in order:
 
 1. **The raw files.** All the variables must be in the same files (one history stream). `ncdump -h` of one file: the names and units of OLR and precipitation, the time coordinate and its calendar
-   (`noleap` for E3SM and SCREAM: set `calendar: noleap`, [Leap years](#leap-years-and-the-calendar-of-the-data)). `input_pattern` with `%Y`, `%m`, `%d` opens only the files near the period of a job;
-   which hours a file holds is read from its time coordinate.
+   (`noleap` for E3SM and SCREAM: set `calendar: noleap`, [Leap years](#leap-years-and-the-calendar-of-the-data)). `input_pattern` with `%Y`, `%m`, `%d` opens only the files near the period of a job
+   (its days, two days more before it and one after: the first hour of 1 March of a noleap run can be in the file of 28 February); which hours a file holds is read from its time coordinate.
 2. **The grids.** `src_grid_file`: the SCRIP file of the model grid (the E3SM grids on Perlmutter: `/global/cfs/cdirs/e3sm/mapping/grids/`, e.g. `ne1024pg2_scrip_20221011.nc`). `dst_grid_file`: a file with
    1-D `lat` and `lon` of the tracking grid; the land mask of the tracking (`landmask_filename`) is enough, and the remapped files then have the grid of the land mask.
 3. **The variables.** `out` is the name in the remapped files, so `olr_varname` and `pcp_varname` are the `out` names; `expr` a raw variable or a sum (`PRECC+PRECL`). `pcp_convert_factor`
