@@ -435,6 +435,47 @@ packing makes no measurable difference there. With `output_hours: 24` idfeature 
 
 The values in the files are those of the weights applied with numpy to the raw fields, within half a scale factor, and the area means before and after agree (OLR 1e-8, precipitation 3e-5 relative).
 
+### Two campaigns with the step: SCREAMv1 Cess2 P0K and P4K
+
+The two SCREAMv1 Cess2 runs (P0K, and P4K with SST + 4 K) were tracked with this step from their raw hourly output, 2019-08-03 to 2021-03-06 (13,921 hours, 19 months; 584 raw files
+of a day, about 7.5 GB each, ne1024pg2). The runs used `conserve`, `int32` and the MCSMIP definition, with 20 track jobs (one month each, one node, 128 workers, 2 h asked) and one stats job (4 nodes, 64 workers per node,
+4 h asked), pinned code `perf-workflow` 19a3373, on 2026-12-04/05. The weights already existed (the map of the pilot, made once in 345 s, see above): there was no `weights` job. The stats job also
+wrote the HEALPix zoom-8 copy of the pixel-level masks (`remap_healpix`, a step of the unified script). Numbers from `Analysis/collect_campaign_performance.py`; its JSON and the text of `sacct` are
+`performance_cess2_<run>.json` and `sacct_performance_cess2_<run>.txt` in the `campaign/` folder of each run.
+
+| | Cess2 P0K | Cess2 P4K |
+|---|---|---|
+| **compute time** (the longest track job + the stats job; queue waits not counted) | **2.26 h** (34.9 + 100.6 min) | **2.06 h** (31.2 + 92.5 min) |
+| **node-hours** (20 track jobs + the stats job + the failed attempt) | **16.6** (9.9 + 6.7 + 0.01) | **15.4** (9.2 + 6.2 + 0.01) |
+| a track job (elapsed; the 5 days of 2021-03 are the short one) | 29.8 ± 5.7 min (7.5 - 34.9) | 27.7 ± 5.2 min (6.9 - 31.2) |
+| &nbsp;&nbsp;remap | 1.06 ± 0.18 min (0.67 - 1.45) | 0.94 ± 0.11 min (0.65 - 1.13) |
+| &nbsp;&nbsp;idfeature | 25.4 ± 5.0 min (5.4 - 29.1) | 24.0 ± 4.8 min (5.0 - 27.5) |
+| &nbsp;&nbsp;tracksingle, gettracks | 1.21, 0.69 min | 1.09, 0.65 min |
+| &nbsp;&nbsp;setup and shutdown | 2.1 min | 1.4 min |
+| largest memory of a track job (`sacct` MaxRSS of the batch step: the main process and the 128 workers) | 377 GB of 512 GB | 385 GB of 512 GB |
+| the stats job on 4 nodes | 100.6 min | 92.5 min |
+| &nbsp;&nbsp;trackstats, identifymcs, matchpf, robustmcs | 36.4, 2.8, 15.4, 0.2 min | 33.2, 2.3, 13.4, 0.2 min |
+| &nbsp;&nbsp;mapfeature, speed | 11.5, 7.4 min | 10.8, 6.8 min |
+| &nbsp;&nbsp;dense netCDF file, rain maps, HEALPix masks | 7.5, 3.8, 12.4 min | 7.3, 3.9, 11.9 min |
+| &nbsp;&nbsp;setup and the rest | 3.1 min | 2.7 min |
+| queue: first to last start of the 20 track jobs; wait of the stats job after the last of them | 12.2 h; 36 min | 21.6 h; 36 min |
+| tracks, Tb MCSs, robust MCSs | 5,545,589; 118,312; 93,118 | 4,957,361; 110,890; 91,913 |
+| raw files read, remapped files written | 2.80 TB, 123 GB (8.8 MB per hour) | 2.80 TB, 122 GB |
+| tracking, pixel-level files, statistics (`root_path`) | 533 GB, 545 GB, 4.8 GB | 527 GB, 537 GB, 4.5 GB |
+
+- **The remap step is 2 % of the node-hours** (0.35 and 0.31 node-hours over the 20 months): about one minute per month (39 - 87 s of `ncremap` with up to 32 processes, one per raw file, plus the check of the input
+  times), against 25 minutes of idfeature. The pilot month (63 s) predicted this. **idfeature is half of all node-hours** (51 and 52 %).
+- **Every hour was remapped once and tracked**: 13,921 input files, cloudid files and pixel-level files, no frame skipped, no missing value and no field of zeros in the remapped files. The 19 hours at the seams of two months belong to the jobs of both
+  months: 14 (P0K) and 13 (P4K) of them were there already when the second job came to them and were not made again; the others were made by both jobs (they ran at the same
+  time, from the same raw file with the same weights).
+- **One failed attempt in each run.** The track job of March 2020 stopped in the input check after 35 s (P0K) and 32 s (P4K): the first hour of 1 March of a noleap run is in the raw file of 28 February, which the step did not open. Fixed in 19a3373 (the step now looks two days before the period); the job was submitted again, and the stats job that waited for it was cancelled before it started
+  and submitted again. **When jobs are submitted again with `--jobs`, check the dependency of the new stats job** (`squeue -o "%i %j %E"`): the generator makes it wait only for the jobs that it submits in that call,
+  so track jobs of the first submission that have not finished yet are not in it. In P0K the dependency was set by hand (`scontrol update JobId=<stats> Dependency=afterok:<all unfinished track jobs>`).
+- **Dask**: no worker removed or killed, no worker at its memory limit, no failed gather. The stats jobs logged 1,329 and 1,101 `Event loop was unresponsive` lines (INFO; tasks that hold the GIL for a few seconds)
+  and the track jobs 10 and 11 renewals of a file lock that came late (the same harmless messages as in the IMERG campaign, [performance_tbpf.md](performance_tbpf.md#dask-health)).
+- **Settings.** `--track-time 01:00:00` is enough for a month (the longest took 35 min); the stats job of 19 months with the dense file, the rain maps and the HEALPix masks took 1.5 - 1.7 h on 4 nodes, so
+  ask for `03:00:00` (2 h would leave a factor of 1.2).
+
 ### A new model data set
 
 The steps for model output on a grid that has not been tracked before. Copy the template that is closest ([config_mcs_tbpf_scream_ne1024pg2_0p1deg_template.yml](../config/config_mcs_tbpf_scream_ne1024pg2_0p1deg_template.yml) for E3SM / SCREAM output on the cubed sphere) and go through them in order:
@@ -795,8 +836,8 @@ few GB of statistics, rain maps and `trackpcp` tables (the 3 days have 0.9 milli
 |---|---|---|
 | `nprocesses` | 128 (the template) | one worker per core of a CPU node; the largest worker needs 1.8 GB |
 | `--stats-nodes` | 4 for a year | measured on E3SM: 0.51 h up to speed on 4 nodes (multi-node template, `run_parallel: 2`) and 0.22 h for the rain maps and trackpcp, against a projected 2.1 h for all on one node; mapfeature, speed and matchpf gain most from the nodes, trackstats, identifymcs, robustmcs and trackpcp little. The queue made the 4-node job wait 53 - 56 min: with one node the job starts earlier and takes longer |
-| `--track-time` | `01:00:00` (default) | measured 8.9 - 11.8 min per month for E3SM and 14.5 - 16.9 min for IMERG; the default leaves a factor of 5 and 3.5 |
-| `--stats-time` | `02:00:00` with `--stats-nodes 4` (the campaigns asked 4 h; the default `06:00:00` is for one node) | the stats steps with the rain maps, trackpcp and the dense file took 0.75 h (E3SM) and 1.07 h (IMERG): 2 h leaves a factor of 2.7 and 1.9 |
+| `--track-time` | `01:00:00` (default) | measured 8.9 - 11.8 min per month for E3SM and 14.5 - 16.9 min for IMERG; the default leaves a factor of 5 and 3.5. With the remap step (SCREAM Cess2, [two campaigns](#two-campaigns-with-the-step-screamv1-cess2-p0k-and-p4k)): 25 - 35 min, a factor of 1.7 |
+| `--stats-time` | `02:00:00` with `--stats-nodes 4` for a year (the campaigns asked 4 h; the default `06:00:00` is for one node) | the stats steps with the rain maps, trackpcp and the dense file took 0.75 h (E3SM) and 1.07 h (IMERG): 2 h leaves a factor of 2.7 and 1.9. The 19 months of SCREAM Cess2 (more tracks, and the HEALPix masks) took 1.5 - 1.7 h: ask for `03:00:00` there |
 | `--chunk-months` | 12 | one stats job per year; with row tables the length is not limited by memory |
 | `run_dense_netcdf` | on (always, by default) | the dense file of the final statistics takes 0.4 min (E3SM) and 2.1 min (IMERG) on one core, 4.4 and 6.5 GB of memory with `dense_netcdf_block_tracks: 4000`; it is serial, so inside a 4-node stats job the other nodes wait for it (0.03 and 0.14 node-hours) |
 | `run_rainmap` / `run_trackpcp` | on / off | the rain maps take 2.1 - 2.2 min for a year on 4 nodes (9 - 10 s a month) and about 3 min on one node; the accumulation along the tracks took 10.0 min (E3SM, 103 million (MCS, pixel) rows, 0.9 GB) and 20.8 min (IMERG, 243 million rows, 2.4 GB; the main process held 34 GB) on 4 nodes, and the same on one node (9.7 and 20.1 min): more nodes do not help, the main process is the bottleneck. It is off because its table grows with the number of MCS pixels (switch it on for a study of the rain of the tracks) |
