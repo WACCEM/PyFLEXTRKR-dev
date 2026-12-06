@@ -521,9 +521,15 @@ def fig_campaign(data, outdir, name):
                         text_size_in(fig, f"+ {wall_post_h:.2f} h, + {c['totals']['post_nh']:.1f} node-hours", fontsize=11.5, fontweight="bold")[0] if c["post_rows"] else 0.0,
                         (text_size_in(fig, with_them, fontsize=9)[0] - 0.18) if c["post_rows"] else 0.0)
     # The axis: every row (its bars + whisker + label) and the brace with its text fit; node-hours per inch follow from that
-    need_in = max(row_totals[i] * 0 + label_in[k] + 0.3 for i, (k, _) in enumerate(rows)) + 0.55 + brace_text_in + 0.35
-    xmax = max(row_totals) * width_in / max(width_in - need_in, 4.0)
-    inch_per_unit = width_in / xmax
+    # Loop over the rows: the scale (inches per node-hour) at which this row's bar, its whisker (track row), its label, the brace and the brace
+    # text fit in the width; the smallest scale wins (the bars keep at least 4 inches)
+    scales = []
+    for i, (k, _) in enumerate(rows):
+        extent = row_totals[i] + (sd_nh if k == "track" else 0.0)
+        need_in = label_in[k] + 0.3 + 0.55 + brace_text_in + 0.35
+        scales.append(max(width_in - need_in, 4.0) / max(extent, 1e-9))
+    inch_per_unit = min(scales)
+    xmax = width_in / inch_per_unit
     # The rows by their lower edge (from the top)
     axes, y_tops = [], []
     for i in range(nrow):
