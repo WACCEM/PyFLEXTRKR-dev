@@ -42,6 +42,7 @@ import sys
 import dask
 from dask.distributed import Client, LocalCluster
 
+from pyflextrkr.dask_worker_imports import preload_worker_imports
 from pyflextrkr.ft_utilities import get_calendar, load_config, setup_logging
 from pyflextrkr.gettracks import gettracknumbers
 from pyflextrkr.idfeature_driver import idfeature_driver
@@ -259,6 +260,8 @@ def start_dask_client(config, argv):
         # Local cluster; report the requested and the connected workers for easier diagnostics on shared systems
         cluster = LocalCluster(n_workers=config['nprocesses'], threads_per_worker=1)
         client = Client(cluster)
+        # Every worker imports dask.array and xarray before its first task (a race between two threads of a worker, see dask_worker_imports)
+        preload_worker_imports(client)
         client.run(setup_logging)
         client.wait_for_workers(config["nprocesses"], timeout=60)
         logger.info(f"LocalCluster requested n_workers={config['nprocesses']}, actual connected workers="
@@ -272,6 +275,8 @@ def start_dask_client(config, argv):
         logger.info(f"Connecting to Dask scheduler at {scheduler_file} with timeout {timeout}")
         try:
             client = Client(scheduler_file=scheduler_file, timeout=timeout)
+            # Every worker imports dask.array and xarray before its first task (a race between two threads of a worker, see dask_worker_imports)
+            preload_worker_imports(client)
             client.run(setup_logging)
         except Exception as err:
             logger.error(f"Failed to connect to Dask scheduler: {err}")
