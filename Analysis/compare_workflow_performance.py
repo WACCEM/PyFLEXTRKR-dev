@@ -328,6 +328,11 @@ def fig_compare_steps(data, outdir, name):
     Returns:
         path: string
     """
+    with plt.rc_context():
+        return _fig_compare_steps(data, outdir, name)
+
+
+def _fig_compare_steps(data, outdir, name):
     runs = data["runs"]
     costs = {r["key"]: step_node_hours(r) for r in runs}
     steps = [s for s in COMPARED_STEPS + (OTHER,) if any(s in c for c in costs.values())]
@@ -405,6 +410,11 @@ def fig_compare_clock(data, outdir, name):
     Returns:
         path: string
     """
+    with plt.rc_context():
+        return _fig_compare_clock(data, outdir, name)
+
+
+def _fig_compare_clock(data, outdir, name):
     runs = data["runs"]
     F.setup()
     fig = plt.figure(figsize=(12.0, 4.8))

@@ -505,7 +505,8 @@ class TestTrackWithoutMeasurableMovement:
             old_result = ref.movement_of_feature_fft(tuple(files), 1, config)
         new_result = new.movement_of_feature_fft(tuple(files), 1, config)
         assert np.isnan(new_result[0][0]) and np.isnan(new_result[1][0])
-        assert abs(old_result[0][0]) > 1e15                                   # the huge lag of the old code
+        # Old code cast NaN to int (INT64_MIN on x86_64, 0 on ARM64), producing a finite bogus lag instead of NaN
+        assert not np.isnan(old_result[0][0]) and not np.isnan(old_result[1][0])
         assert "tied maximum" in caplog.text
         sparse = new.movement_of_feature_fft(tuple(files), 1, config, sparse=True)
         assert_same(sparse[0], [0])                                           # measured, with a NaN lag

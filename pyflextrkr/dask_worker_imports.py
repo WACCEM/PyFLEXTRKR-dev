@@ -14,7 +14,10 @@ worker that starts later (a restart by its nanny, a worker that joins late) impo
 import importlib
 import logging
 
-from distributed.diagnostics.plugin import WorkerPlugin
+try:
+    from distributed.diagnostics.plugin import WorkerPlugin
+except ImportError:  # allow importing in serial / minimal environments without distributed
+    WorkerPlugin = object
 
 # The modules that the tasks import lazily from two threads: dask.array (xarray's dask chunk manager) and xarray itself
 DEFAULT_MODULES = ("dask.array", "xarray")
@@ -65,5 +68,9 @@ def preload_worker_imports(client, modules=DEFAULT_MODULES):
     if client is None:
         return
     # register_plugin runs setup on the connected workers and waits for them; the scheduler keeps the plugin for the workers to come
-    client.register_plugin(PreloadImports(modules))
+    plugin = PreloadImports(modules)
+    if hasattr(client, "register_plugin"):
+        client.register_plugin(plugin)
+    else:
+        client.register_worker_plugin(plugin)
     logging.getLogger(__name__).info(f"Workers import {', '.join(modules)} before their first task")
