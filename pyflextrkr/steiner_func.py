@@ -1,5 +1,6 @@
 import numpy as np
 from scipy import ndimage, signal
+from pyflextrkr.ft_utilities import local_min_npix
 
 def background_intensity(refl, mask_goodvalues, dx, dy, bkg_rad, convolve_method):
     """
@@ -798,7 +799,7 @@ def steiner_classification(
     return (sclass_new,score)
 
 
-def remove_small_regions(field, min_npix):
+def remove_small_regions(field, min_npix, pixel_area=None, min_area=None):
     """
     Set the connected regions of a field that have fewer than min_npix pixels to 0 (in place).
 
@@ -810,17 +811,29 @@ def remove_small_regions(field, min_npix):
         field: ndarray (2D)
             Integer or boolean field, 0 = no region. Changed in place.
         min_npix: int
-            Regions with fewer pixels are removed.
+            Regions with fewer pixels are removed (used when pixel_area is None).
+        pixel_area: ndarray (2D), default=None
+            Pixel area [km^2], same shape as field (area_method 'latlon'). With min_area, the minimum pixel count of each
+            region is int(min_area / mean pixel area of the region) (ft_utilities.local_min_npix) instead of min_npix.
+        min_area: float, default=None
+            Minimum area of a region [km^2], used with pixel_area.
 
     Returns:
         field: ndarray
             The same array, without the small regions.
     """
+    # Label the connected regions (4-connectivity)
     regions, num_regions = ndimage.label(field)
     if num_regions == 0:
         return field
-    npix = np.bincount(regions.ravel(), minlength=num_regions + 1)
-    small = npix < min_npix
+    if (pixel_area is not None) and (min_area is not None):
+        # Lat/lon grid: minimum pixel count of each region from its own mean pixel area (int() truncation, as min_npix)
+        min_npix_region, npix = local_min_npix(regions, pixel_area, min_area, rounding="floor")
+        small = npix < min_npix_region
+    else:
+        # Uniform grid: one minimum pixel count for all regions
+        npix = np.bincount(regions.ravel(), minlength=num_regions + 1)
+        small = npix < min_npix
     small[0] = False                       # label 0 is the background
     field[small[regions]] = 0
     return field
@@ -846,6 +859,7 @@ def mod_steiner_classification(
         return_diag=False,
         convolve_method='fft',
         dilate_method='orig',
+        pixel_area=None,
 ):
     """
     Modified Steiner et al. (1995) algorithm for echo classification using the reflectivity field
@@ -892,6 +906,12 @@ def mod_steiner_classification(
         A flag to return more fields for diagnostic purpose (default False)
     convolve_method: string, optional
         Choose which convolution method to use in Scipy: 'fft' (default), 'ndimage', or 'signal'
+    dilate_method: string, optional
+        Convective radius dilation: 'orig' (default) or 'edt'
+    pixel_area: ndarray (2D), optional
+        Pixel area [km^2], same shape as refl (area_method 'latlon'). If given, min_corearea and min_cellarea are converted
+        to pixels per core/cell with the mean pixel area of that core/cell; None (default): with dx * dy for all.
+        The background and convective radii are still converted with dx and dy.
 
     Returns:
     ===========
@@ -937,8 +957,9 @@ def mod_steiner_classification(
         # dx, dy are in [meter], min_corearea is in [km^2], convert all to [meter]
         min_corenpix = int(min_corearea * (1000**2) / (dx * dy))
 
-        # Remove small cores (connected core pixels are regions)
-        remove_small_regions(score_keep, min_corenpix)
+        # Remove small cores (connected core pixels are regions); on a lat/lon grid (pixel_area) the minimum pixel count
+        # of each core comes from its own mean pixel area
+        remove_small_regions(score_keep, min_corenpix, pixel_area=pixel_area, min_area=min_corearea)
     else:
         score_keep = score
 
@@ -975,8 +996,9 @@ def mod_steiner_classification(
         # Convert min_corearea to number of pixels
         # dx, dy are in [meter], min_corearea is in [km^2], convert all to [meter]
         min_cellnpix = int(min_cellarea * (1000**2) / (dx * dy))
-        # Remove small cells (connected cell pixels are regions)
-        remove_small_regions(score_dilate_keep, min_cellnpix)
+        # Remove small cells (connected cell pixels are regions); on a lat/lon grid (pixel_area) the minimum pixel count
+        # of each cell comes from its own mean pixel area
+        remove_small_regions(score_dilate_keep, min_cellnpix, pixel_area=pixel_area, min_area=min_cellarea)
         # Replace cell array
         score_dilate = score_dilate_keep
 

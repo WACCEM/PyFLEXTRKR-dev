@@ -9,7 +9,7 @@ from netCDF4 import Dataset
 import xarray as xr
 from scipy.signal import fftconvolve
 import dask
-from pyflextrkr.ft_utilities import subset_files_timerange, get_pixel_area
+from pyflextrkr.ft_utilities import subset_files_timerange, load_grid_latlon, compute_grid_step_vectors
 
 def movement_speed(
         config,
@@ -141,6 +141,7 @@ def movement_speed(
     # Put the movement variables in an Xarray Dataset
     # consistent with track statistics
     ds_vars = define_movement_dataset(tracks_movement, lag, times_coord, times_dimname, tracks_coord, tracks_dimname)
+    ds_vars.attrs.update(movement_global_attrs(config))
 
     # Run filter to interpolate over high movement speeds
     ds_vars_filt = filter_interp_speed(ds_vars, config)
@@ -217,7 +218,10 @@ def movement_of_feature_fft(
         base_time: float
             Base time for the first pixel file.
         pixel_length: np.array
-            Per-feature mean pixel length [km].
+            Conversion from pixels to km of every track.
+            area_method 'fixed': pixel_radius [km], one value per track.
+            area_method 'latlon': the mean grid step vectors of the feature [km per grid step], shape [tracks, 4] with the columns
+            x_east, x_north, y_east, y_north (see get_feature_grid_step).
     """
 
     tracknumber = config["track_number_for_speed"]
@@ -230,11 +234,11 @@ def movement_of_feature_fft(
     max_feature_frac_x = 0.95   # Max fraction of domain size for a feature in x-direction
     max_feature_frac_y = 0.95   # Max fraction of domain size for a feature in y-direction
 
-    # Load pixel area for per-feature pixel length computation
+    # Load the latitude/longitude of the grid to convert the movement of each feature from pixels to km
     if area_method == "latlon":
-        pixel_area = get_pixel_area(config)
+        lat2d, lon2d = load_grid_latlon(config["grid_area_file"])
     else:
-        pixel_area = None
+        lat2d, lon2d = None, None
 
     logger = logging.getLogger(__name__)
     logger.debug("Starting Storm File: %s" % filepairs[0])
@@ -244,9 +248,9 @@ def movement_of_feature_fft(
     dset2 = Dataset(filepairs[1], 'r')
     y_lag = np.full(ntracks, np.nan)
     x_lag = np.full(ntracks, np.nan)
-    # Per-feature mean pixel length [km]
-    if pixel_area is not None:
-        pixel_length_per_feature = np.full(ntracks, np.nan)
+    # Per-feature conversion from pixels to km
+    if lat2d is not None:
+        pixel_length_per_feature = np.full((ntracks, 4), np.nan)
     else:
         pixel_length_per_feature = np.full(ntracks, pixel_radius)
 
@@ -260,6 +264,8 @@ def movement_of_feature_fft(
     field_2 = dset2.variables[track_field][:].squeeze()
     # Get dimensions of data
     ydim, xdim = np.shape(field_1)
+    if lat2d is not None and lat2d.shape != (ydim, xdim):
+        raise ValueError(f"The grid of {config['grid_area_file']} {lat2d.shape} is not the one of the pixel files {(ydim, xdim)}")
 
     # Loop over the tracks that are big enough in both files
     measured = np.where(min_cloud_size >= min_size_thresh)[0]
@@ -361,23 +367,16 @@ def movement_of_feature_fft(
         y_lag[track_number] = np.floor(y_dim/2) - y_step
         x_lag[track_number] = np.floor(x_dim/2) - x_step
 
-        # Compute per-feature mean pixel length for latlon grids
-        if pixel_area is not None:
-            if optimize_sub_array:
-                sub_pa = pixel_area[ymin:ymax, xmin:xmax]
-                feat_mask = (
-                    (tracknumber_1[ymin:ymax, xmin:xmax] == track_number_pix) |
-                    (tracknumber_2[ymin:ymax, xmin:xmax] == track_number_pix)
-                )
-            else:
-                sub_pa = pixel_area
-                feat_mask = (
-                    (tracknumber_1 == track_number_pix) |
-                    (tracknumber_2 == track_number_pix)
-                )
-            pixel_length_per_feature[track_number] = np.sqrt(
-                np.nanmean(sub_pa[feat_mask])
+        # Mean distance of one grid step in x and in y over the pixels of the feature at both times
+        if lat2d is not None:
+            if not optimize_sub_array:
+                ymin, ymax, xmin, xmax = 0, ydim, 0, xdim
+            feat_mask = (
+                (tracknumber_1[ymin:ymax, xmin:xmax] == track_number_pix) |
+                (tracknumber_2[ymin:ymax, xmin:xmax] == track_number_pix)
             )
+            # (the track numbers are masked arrays if they have missing values: those are not pixels of the feature)
+            pixel_length_per_feature[track_number] = get_feature_grid_step(lat2d, lon2d, np.ma.filled(feat_mask, False), ymin, xmin)
 
     # Get time difference between the file pair
     time_lag = dset2.variables['time'][0] - dset1.variables['time'][0]
@@ -389,6 +388,39 @@ def movement_of_feature_fft(
         return (measured, y_lag[measured], x_lag[measured], time_lag, base_time,
                 pixel_length_per_feature[measured])
     return y_lag, x_lag, time_lag, base_time, pixel_length_per_feature
+
+
+def get_feature_grid_step(lat2d, lon2d, feature_mask, ymin, xmin):
+    """
+    Mean distance towards the east and north of one grid step in x and one grid step in y, over the pixels of a feature.
+
+    Args:
+        lat2d: np.array, shape [y, x]
+            Latitude of the pixels of the full domain [degrees].
+        lon2d: np.array, shape [y, x]
+            Longitude of the pixels of the full domain [degrees].
+        feature_mask: np.array(bool), shape of the bounding box of the feature
+            True for the pixels of the feature.
+        ymin: int
+            First row of the bounding box in the full domain.
+        xmin: int
+            First column of the bounding box in the full domain.
+
+    Returns:
+        grid_step: np.array, shape [4]
+            x_east, x_north, y_east, y_north [km per grid step]; NaN if no pixel of the feature has a valid latitude/longitude.
+    """
+    ny, nx = feature_mask.shape
+    # One more pixel on each side (where the domain has one), so the differences at the edges of the box are centered as well
+    y0, x0 = max(ymin - 1, 0), max(xmin - 1, 0)
+    box = (slice(y0, ymin + ny + 1), slice(x0, xmin + nx + 1))
+    vectors = compute_grid_step_vectors(lat2d[box], lon2d[box])
+    # Vectors of the pixels of the feature [4, pixels], without the ones with missing latitude/longitude
+    values = vectors[:, ymin - y0:ymin - y0 + ny, xmin - x0:xmin - x0 + nx][:, feature_mask]
+    values = values[:, np.isfinite(values).all(axis=0)]
+    if values.shape[1] == 0:
+        return np.full(4, np.nan)
+    return values.mean(axis=1)
 
 
 def get_pixel_size_of_clouds(
@@ -580,6 +612,50 @@ def nearest_pair_index(pair_basetime, start_basetime):
     return index
 
 
+def pixel_movement_to_km(x_lag, y_lag, time_lag, pixel_length):
+    """
+    Convert the movement of features from pixels to distance, speed and direction.
+
+    Args:
+        x_lag: np.array, shape [n]
+            Movement in the grid x-direction [pixels], may be fractional.
+        y_lag: np.array, shape [n]
+            Movement in the grid y-direction [pixels], may be fractional.
+        time_lag: np.array, shape [n]
+            Time between the two files [seconds].
+        pixel_length: np.array, shape [n] or [n, 4]
+            [n]: pixel size [km] of a grid with the same spacing in x and y (area_method 'fixed'). The components are those along the
+            grid x and y directions.
+            [n, 4]: grid step vectors x_east, x_north, y_east, y_north [km per grid step] (area_method 'latlon', get_feature_grid_step).
+            The components are zonal (positive towards the east) and meridional (positive towards the north) for any grid orientation.
+
+    Returns:
+        mag: np.array, shape [n]
+            Movement distance [km].
+        x_km, y_km: np.array, shape [n]
+            Components of the movement [km], see pixel_length.
+        speed: np.array, shape [n]
+            Movement speed [m/s].
+        theta: np.array, shape [n]
+            Direction of the movement [degrees], 0: northward (along y), 90: eastward (along x); NaN without movement.
+    """
+    # Magnitude and direction in grid units
+    r_mag, theta, r_speed = offset_to_speed(x_lag, y_lag, time_lag)
+    if pixel_length.ndim == 1:
+        return r_mag * pixel_length, x_lag * pixel_length, y_lag * pixel_length, r_speed * pixel_length * 1000., theta
+
+    # Sum of the displacement vectors of the x steps and of the y steps
+    x_east, x_north, y_east, y_north = pixel_length.T
+    east = x_lag * x_east + y_lag * y_east
+    north = x_lag * x_north + y_lag * y_north
+    mag = np.hypot(east, north)
+    # Direction of the vector, no direction without movement (theta of the grid units is NaN there)
+    theta = np.where(np.isnan(theta), np.nan, np.degrees(np.arctan2(east, north)) % 360.0)
+    # An angle just below 360 is stored as 360 in float32: northward is 0
+    theta[theta.astype(np.float32) >= 360.0] = 0.0
+    return mag, east, north, mag / time_lag * 1000., theta
+
+
 def movement_entries(results, stats_start_basetime, ntimes, lag):
     """
     Movement of the tracks as a list of (track, time index) entries, from the measurements of every file pair on the time axis
@@ -618,11 +694,9 @@ def movement_entries(results, stats_start_basetime, ntimes, lag):
     pair_basetime = np.asarray([r[4] for r in results], dtype=float)
 
     # Movement magnitude [km], components [km], speed [m/s], direction (0 deg = North)
-    r_mag, r_dir, r_speed = offset_to_speed(x_lag, y_lag, time_lag)
-    movement_mag = r_mag * pixel_length / lag
-    movement_x = x_lag * pixel_length / lag
-    movement_y = y_lag * pixel_length / lag
-    movement_speed = r_speed * pixel_length * 1000.
+    movement_mag, movement_x, movement_y, movement_speed, r_dir = pixel_movement_to_km(x_lag, y_lag, time_lag, pixel_length)
+    # Distances per time step
+    movement_mag, movement_x, movement_y = movement_mag / lag, movement_x / lag, movement_y / lag
 
     # Time index of every entry in its track: pair index minus the pair index of the track start
     start = nearest_pair_index(pair_basetime, stats_start_basetime)
@@ -718,6 +792,25 @@ def movement_attrs(lag):
             "_FillValue": fillval_f,
         },
     }
+
+
+def movement_global_attrs(config):
+    """
+    Global attributes that tell how the movement was converted from pixels to km.
+
+    Args:
+        config: dictionary
+            Config parameters (area_method, default 'fixed').
+
+    Returns:
+        attrs: dictionary
+            movement_components for area_method 'latlon'; empty for 'fixed'. Files made with area_method 'latlon' without this attribute
+            have the movement converted with one length for x and y, sqrt(mean pixel area of the feature): on a regular lat/lon grid the
+            zonal component is too large by 1/sqrt(cos(lat)) and the meridional one too small by sqrt(cos(lat)).
+    """
+    if config.get("area_method", "fixed") != "latlon":
+        return {}
+    return {"movement_components": "zonal and meridional, from the mean east and north distance of the grid steps of each feature"}
 
 
 def define_movement_dataset(

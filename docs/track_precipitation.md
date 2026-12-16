@@ -100,6 +100,13 @@ Metrics per track: `accum_max_mm`, `accum_vol_1e6m3`, `swath_area_km2`, `area_ge
 `trackpcp_cluster_thresh_mm`), `local_depth_mm_<L>km` (largest mean depth in an L x L km box over the whole track: concentrated high volume), `local_rate_mm_h_<L>km`
 (largest box-mean hourly rain over time: high volume in a short time). Dry pixels count as 0 in the box mean.
 
+With `area_method: latlon` the box of L km has `round(L / y step)` x `round(L / x step)` pixels (odd numbers), with the grid-step lengths
+at the centre of the track's swath, so it is L km wide in both directions at every latitude; `cluster_area_km2` / `cluster_vol_1e6m3` sum
+the area of the cluster's own pixels; the PF statistics (`pf_majoraxis`, `pf_minoraxis`, `pf_orientation`, `pf_eccentricity`,
+`pf_perimeter`) are measured in km from the local grid steps (orientation from true north), and the minimum PF size
+(`trackpcp_pf_min_area`) uses the mean pixel area of each PF (see [area_method_latlon.md](area_method_latlon.md)). With `area_method: fixed`
+the box is `round(L / pixel_radius)` pixels square, as before.
+
 ## Class maps (step 3)
 
 `trackpcp_coverage_varname` (e.g. `dbz_comp`) names a pixel variable that is missing where the tracking input has no data; precipitation of the data set at such pixels (in all steps

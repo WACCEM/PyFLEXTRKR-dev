@@ -1186,28 +1186,41 @@ def convert_trackstats_sparse2dense(
 
 def compute_grid_area(lat, lon):
     """
-    Compute the area of each grid cell (in km^2) for a 2D lat/lon grid
-    using great-circle (haversine) distances between grid cell edges.
+    Compute the area of each grid cell (in km^2) for a 2D lat/lon grid.
 
-    Works for both regular and curvilinear 2D lat/lon grids.
+    The cell is the parallelogram spanned by one grid step in x and one grid step in y (see compute_grid_step_vectors), so its area is
+    the cross product of the two step vectors: |x_east * y_north - x_north * y_east|. This holds for any grid with latitude and longitude
+    at each pixel:
+        - regular lat/lon grids: the exact cell area R^2 dlon (sin(lat_north) - sin(lat_south)) to a relative 9e-5 (spacing / 1 degree)^2
+          (2.2e-4 (spacing / 1 degree)^2 at the domain edges), i.e. 9e-7 at 0.1 degree,
+        - curvilinear / projected grids (e.g., Lambert conformal HRRR, WRF), whose x direction is rotated from east,
+        - longitudes that jump at the date line (-180/180) or at 0/360, and latitudes from north to south.
+    Steps come from centered differences of the 3D position on the sphere (one-sided ones at the domain edges), so the area of a pixel
+    is that of the cell between the midpoints to its neighbours.
     Input 1D lat/lon arrays are meshed to 2D internally.
 
     Args:
         lat: np.ndarray
-            Latitude array, either 1D (ny,) or 2D (ny, nx), in degrees.
+            Latitude array, either 1D (ny,) or 2D (ny, nx), in degrees. Missing values (NaN) give a NaN area at that pixel and at its
+            neighbours (up to two pixels away at the domain edges).
         lon: np.ndarray
-            Longitude array, either 1D (nx,) or 2D (ny, nx), in degrees.
+            Longitude array, either 1D (nx,) or 2D (ny, nx), in degrees, any convention (-180 to 180 or 0 to 360).
 
     Returns:
         grid_area: np.ndarray
-            2D array (ny, nx) of grid cell areas in km^2.
+            2D array (ny, nx) of grid cell areas in km^2 (float64). A grid with a single row (column) has no grid step in y (x): it is
+            given a cell height of 1 degree of latitude (width of 1 degree of longitude), as before.
     """
-    R_earth = 6371.0  # Earth radius in km
+    R_earth = 6371.0  # Earth radius in km (the one of compute_grid_step_vectors)
 
-    # Ensure 2D arrays
+    # Ensure 2D float64 arrays (float32 coordinates would lose precision in the small differences of positions)
+    lat = np.asarray(lat, dtype=np.float64)
+    lon = np.asarray(lon, dtype=np.float64)
     if lat.ndim == 1 and lon.ndim == 1:
         lon2d, lat2d = np.meshgrid(lon, lat)
     elif lat.ndim == 2 and lon.ndim == 2:
+        if lat.shape != lon.shape:
+            raise ValueError(f"2D lat and lon must have the same shape. Got lat {lat.shape}, lon {lon.shape}")
         lat2d = lat
         lon2d = lon
     else:
@@ -1215,56 +1228,24 @@ def compute_grid_area(lat, lon):
             f"lat and lon must both be 1D or both be 2D. "
             f"Got lat.ndim={lat.ndim}, lon.ndim={lon.ndim}"
         )
-
     ny, nx = lat2d.shape
 
-    # Compute cell edge coordinates as midpoints between grid centers
-    # For interior edges, use midpoints; for boundary edges, extrapolate
-    # Latitude edges: shape (ny+1, nx)
-    lat_edges_y = np.empty((ny + 1, nx), dtype=np.float64)
-    if ny > 1:
-        lat_edges_y[1:-1, :] = 0.5 * (lat2d[:-1, :] + lat2d[1:, :])
-        lat_edges_y[0, :] = lat2d[0, :] - 0.5 * (lat2d[1, :] - lat2d[0, :])
-        lat_edges_y[-1, :] = lat2d[-1, :] + 0.5 * (lat2d[-1, :] - lat2d[-2, :])
-    else:
-        # Single row: assume symmetric half-cell around center
-        # Use a default ~1 degree half-width if only 1 row
-        half_dlat = 0.5 if nx == 1 else 0.5
-        lat_edges_y[0, :] = lat2d[0, :] - half_dlat
-        lat_edges_y[1, :] = lat2d[0, :] + half_dlat
+    # Distance (km) east and north of one grid step in x and in y at every pixel: (4, ny, nx) = x_east, x_north, y_east, y_north
+    x_east, x_north, y_east, y_north = compute_grid_step_vectors(lat2d, lon2d)
 
-    # Longitude edges: shape (ny, nx+1)
-    lon_edges_x = np.empty((ny, nx + 1), dtype=np.float64)
-    if nx > 1:
-        lon_edges_x[:, 1:-1] = 0.5 * (lon2d[:, :-1] + lon2d[:, 1:])
-        lon_edges_x[:, 0] = lon2d[:, 0] - 0.5 * (lon2d[:, 1] - lon2d[:, 0])
-        lon_edges_x[:, -1] = lon2d[:, -1] + 0.5 * (lon2d[:, -1] - lon2d[:, -2])
-    else:
-        # Single column: assume symmetric half-cell around center
-        half_dlon = 0.5
-        lon_edges_x[:, 0] = lon2d[:, 0] - half_dlon
-        lon_edges_x[:, 1] = lon2d[:, 0] + half_dlon
+    # Fallback for a single row or column (no grid step there): a cell of 1 degree along that direction, as the previous method did
+    if ny < 2:
+        # Due north step of 1 degree of latitude
+        y_east = np.zeros_like(lat2d)
+        y_north = np.full_like(lat2d, R_earth * np.deg2rad(1.0))
+    if nx < 2:
+        # Due east step of 1 degree of longitude: great-circle distance between the two edges at the pixel latitude
+        half_chord = np.cos(np.deg2rad(lat2d)) * np.sin(np.deg2rad(0.5))
+        x_east = R_earth * 2.0 * np.arcsin(np.minimum(half_chord, 1.0))
+        x_north = np.zeros_like(lat2d)
 
-    # Compute dy (north-south distance) using haversine between top/bottom edges
-    # at the cell center longitude
-    # dy[j, i] = distance from (lat_edges_y[j], lon[j,i]) to (lat_edges_y[j+1], lon[j,i])
-    lat_s = np.deg2rad(lat_edges_y[:-1, :])  # (ny, nx)
-    lat_n = np.deg2rad(lat_edges_y[1:, :])    # (ny, nx)
-    dlat = lat_n - lat_s
-    dy = R_earth * np.abs(dlat)  # For pure N-S displacement, haversine simplifies
-
-    # Compute dx (east-west distance) using haversine between left/right edges
-    # at the cell center latitude
-    # dx[j, i] = distance from (lat[j,i], lon_edges_x[j,i]) to (lat[j,i], lon_edges_x[j,i+1])
-    lat_c = np.deg2rad(lat2d)  # (ny, nx)
-    lon_w = np.deg2rad(lon_edges_x[:, :-1])  # (ny, nx)
-    lon_e = np.deg2rad(lon_edges_x[:, 1:])    # (ny, nx)
-    dlon = lon_e - lon_w
-    # Haversine for pure E-W displacement: a = cos(lat)^2 * sin(dlon/2)^2
-    a = np.cos(lat_c) ** 2 * np.sin(dlon / 2.0) ** 2
-    dx = R_earth * 2.0 * np.arctan2(np.sqrt(a), np.sqrt(1.0 - a))
-
-    grid_area = dx * dy
+    # Area of the parallelogram spanned by the two step vectors (absolute value: grids may run north to south or east to west)
+    grid_area = np.abs(x_east * y_north - x_north * y_east)
     return grid_area
 
 
@@ -1353,6 +1334,69 @@ def load_grid_area(filepath):
     grid_area = ds["grid_area"].values
     ds.close()
     return grid_area
+
+
+def load_grid_latlon(filepath):
+    """
+    Load the 2D latitude and longitude of the tracking domain from the grid area file (see save_grid_area).
+
+    Args:
+        filepath: str
+            Path to the grid area netCDF file.
+
+    Returns:
+        lat2d: np.ndarray
+            2D latitude array (ny, nx) in degrees.
+        lon2d: np.ndarray
+            2D longitude array (ny, nx) in degrees.
+    """
+    with xr.open_dataset(filepath) as ds:
+        lat2d = ds["latitude"].values.astype(np.float64)
+        lon2d = ds["longitude"].values.astype(np.float64)
+    return lat2d, lon2d
+
+
+def compute_grid_step_vectors(lat2d, lon2d):
+    """
+    Distance towards the east and north (in km) that corresponds to one grid step in x and one grid step in y, at every pixel.
+
+    Works for any grid with latitude and longitude at each pixel: regular lat/lon, curvilinear / projected (the x direction is not due
+    east there), latitudes from north to south, and longitudes that jump at the date line or at 0/360. The derivatives of the 3D
+    position on the sphere are used, not the derivatives of latitude and longitude, so a longitude jump has no effect.
+
+    On a regular lat/lon grid the result is x_east = R cos(lat) dlon, y_north = R dlat, x_north = y_east = 0.
+    The displacement of (x, y) grid steps is east = x * x_east + y * y_east, north = x * x_north + y * y_north.
+
+    Args:
+        lat2d: np.ndarray
+            2D latitude array (ny, nx) in degrees. Missing values (NaN) give NaN at that pixel and its neighbours.
+        lon2d: np.ndarray
+            2D longitude array (ny, nx) in degrees, any convention (-180 to 180 or 0 to 360).
+
+    Returns:
+        vectors: np.ndarray
+            Array (4, ny, nx) in km per grid step: x_east, x_north, y_east, y_north. A direction with a single row or column
+            has no grid step, its two components are NaN.
+    """
+    R_earth = 6371.0  # Earth radius in km (the one of compute_grid_area)
+    lat, lon = np.deg2rad(lat2d), np.deg2rad(lon2d)
+    sin_lat, cos_lat, sin_lon, cos_lon = np.sin(lat), np.cos(lat), np.sin(lon), np.cos(lon)
+
+    # Position of every pixel as a unit vector from the center of the Earth
+    position = np.stack([cos_lat * cos_lon, cos_lat * sin_lon, sin_lat])
+
+    vectors = np.full((4,) + lat.shape, np.nan)
+    # Loop over the two grid directions: x (last axis) and y (first axis of the grid)
+    for first, axis in ((0, 2), (2, 1)):
+        npoints = position.shape[axis]
+        if npoints < 2:
+            continue
+        # Change of the position per grid step: centered differences, one-sided ones at the domain edges (second order if possible)
+        step = R_earth * np.gradient(position, axis=axis, edge_order=2 if npoints > 2 else 1)
+        # Project it on the local east and north directions of the pixel
+        vectors[first] = -sin_lon * step[0] + cos_lon * step[1]
+        vectors[first + 1] = -sin_lat * cos_lon * step[0] - sin_lat * sin_lon * step[1] + cos_lat * step[2]
+    return vectors
 
 
 def get_pixel_area(config, latitude=None, longitude=None):
@@ -1465,6 +1509,102 @@ def get_mean_pixel_length(pixel_area, feature_mask_indices=None):
         else:
             mean_area = np.nanmean(pixel_area)
         return np.sqrt(mean_area)
+
+
+def local_min_npix(label_map, pixel_area, min_area, rounding="ceil"):
+    """
+    Minimum number of pixels of each labeled feature for a minimum area [km^2], from the mean pixel area of that feature.
+
+    On a grid with one pixel area A, the identification steps convert a minimum area to a minimum number of pixels once,
+    e.g. ceil(min_area / A) (PFs of matchtbpf/matchtbradar) or int(min_area / A) (Steiner cores and cells), and compare
+    the pixel count of each feature with it. With a 2D pixel area (area_method 'latlon') this function does the same
+    conversion per feature with the mean pixel area of the feature's own pixels instead of one area for the domain or
+    the box, so the threshold follows the latitude of the feature. With a uniform pixel area it gives the one-area value.
+
+    Args:
+        label_map: np.ndarray (2D int)
+            Labeled features, 0 = background. Labels need not be contiguous; NaN or negative values count as background.
+        pixel_area: np.ndarray (2D float)
+            Pixel area [km^2], same shape as label_map. NaN pixels are left out of the mean of a feature.
+        min_area: float
+            Minimum area of a feature [km^2].
+        rounding: str, default="ceil"
+            Conversion of min_area / mean pixel area to pixels: "ceil" (np.ceil) or "floor" (int truncation, as int()).
+
+    Returns:
+        min_npix: np.ndarray (1D int, length label_map.max() + 1)
+            Minimum number of pixels of each label (index = label; index 0, the background, is 0).
+        npix: np.ndarray (1D int, length label_map.max() + 1)
+            Number of pixels of each label (index = label).
+    """
+    # Integer labels with NaN/negative values as background (0), for bincount
+    lab = np.nan_to_num(np.asarray(label_map, dtype=float), nan=0.0)
+    lab = np.where(lab > 0, lab, 0).astype(np.int64).ravel()
+    nlab = int(lab.max()) if lab.size else 0
+
+    # Pixel count and finite-area sum of each label in one pass each
+    area = np.asarray(pixel_area, dtype=np.float64).ravel()
+    finite = np.isfinite(area)
+    npix = np.bincount(lab, minlength=nlab + 1)
+    nfin = np.bincount(lab, weights=finite.astype(np.float64), minlength=nlab + 1)
+    area_sum = np.bincount(lab, weights=np.where(finite, area, 0.0), minlength=nlab + 1)
+
+    # Mean pixel area of each label; a label with no finite area falls back to the mean area of the whole map
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean_area = area_sum / nfin
+    mean_area[nfin == 0] = np.nanmean(area) if finite.any() else np.nan
+
+    # Convert the minimum area to pixels with the label's own mean pixel area
+    with np.errstate(invalid="ignore", divide="ignore"):
+        ratio = min_area / mean_area
+    if rounding == "ceil":
+        min_npix = np.ceil(ratio)
+    elif rounding == "floor":
+        min_npix = np.trunc(ratio)
+    else:
+        raise ValueError(f"rounding must be 'ceil' or 'floor', got {rounding!r}")
+    min_npix = np.nan_to_num(min_npix, nan=0.0).astype(np.int64)
+    min_npix[0] = 0
+    return min_npix, npix
+
+
+def remove_features_below_local_min(label_map, pixel_area, min_area, rounding="ceil", strict=True):
+    """
+    Set to 0 the labeled features that are smaller than a minimum area converted to pixels per feature (local_min_npix).
+
+    Reproduces the pixel-count tests of the identification steps with the mean pixel area of each feature: with
+    strict=True a feature is kept when npix > min_npix (the test of ftfunctions.sort_renumber), with strict=False when
+    npix >= min_npix (the test of steiner_func.remove_small_regions).
+
+    Args:
+        label_map: np.ndarray (2D int)
+            Labeled features, 0 = background. Not changed.
+        pixel_area: np.ndarray (2D float)
+            Pixel area [km^2], same shape as label_map.
+        min_area: float
+            Minimum area of a feature [km^2].
+        rounding: str, default="ceil"
+            "ceil" or "floor", see local_min_npix.
+        strict: bool, default=True
+            True: keep npix > min_npix. False: keep npix >= min_npix.
+
+    Returns:
+        out: np.ndarray
+            Copy of label_map with the small features set to 0 (same dtype).
+    """
+    # Minimum pixel count and pixel count of every label
+    min_npix, npix = local_min_npix(label_map, pixel_area, min_area, rounding=rounding)
+
+    # Labels that fail the test (the background, label 0, is never removed)
+    small = (npix <= min_npix) if strict else (npix < min_npix)
+    small[0] = False
+
+    # Zero the pixels of the small labels (lookup table indexed by the label value)
+    out = np.array(label_map, copy=True)
+    lab = np.nan_to_num(np.asarray(label_map, dtype=float), nan=0.0)
+    lab = np.where(lab > 0, lab, 0).astype(np.int64)
+    out[small[lab]] = 0
+    return out
 
 
 def precompute_grid_area(config, first_file=None):

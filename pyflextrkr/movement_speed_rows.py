@@ -22,7 +22,7 @@ import numpy as np
 
 from pyflextrkr.ft_utilities import subset_files_timerange
 from pyflextrkr.movement_speed import (count_unmeasurable_pairs, filter_track_movement, get_speed_max_nan_pair_fraction, movement_attrs,
-                                       movement_entries, movement_of_feature_fft)
+                                       movement_entries, movement_global_attrs, movement_of_feature_fft)
 from pyflextrkr.rowstats import TableBuilder, read_tables, write_rows
 
 # The movement variables, in the order of the dense step
@@ -144,6 +144,7 @@ def movement_speed_rows(
     for name in MOVEMENT_NAMES:
         builder.add_entry_var(name, movement[name], attrs[name], fill=np.nan)
     builder.global_attrs["Created_on"] = time.ctime(time.time())
+    builder.global_attrs.update(movement_global_attrs(config))
     builder.global_attrs["max_speed_thresh"] = max_speed_thresh
     builder.global_attrs["speed_pairs_measured"] = n_pairs_measured
     builder.global_attrs["speed_pairs_without_movement"] = n_pairs_nan

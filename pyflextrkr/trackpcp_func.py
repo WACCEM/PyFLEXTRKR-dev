@@ -22,6 +22,8 @@ from math import pi
 from scipy import ndimage
 from scipy.stats import skew
 from skimage.measure import regionprops
+from pyflextrkr.feature_shape import box_grid_step_vectors, feature_shape_km
+from pyflextrkr.ft_utilities import local_min_npix
 
 
 PF_NAMES = [
@@ -165,7 +167,8 @@ def reduce_by_track(trk_s, pix_s, conv_s, starts, ends, field_flat, area, stats,
     """
     n = starts.size
     vals = field_flat[pix_s].astype(np.float64)
-    area_pix = area[pix_s] if np.ndim(area) else np.full(vals.shape, float(area))
+    # Pixel areas of the swath pixels: pix_s are flat indices, so a 2D area (area_method 'latlon') is indexed flat
+    area_pix = np.ravel(area)[pix_s] if np.ndim(area) else np.full(vals.shape, float(area))
     valid = np.isfinite(vals)
     parsed = [(s, *parse_stat(s)) for s in stats]
     out = {}
@@ -226,12 +229,89 @@ def track_patches(pix_s, starts, ends, nx):
         yield j, y0, x0, iy - y0, ix - x0
 
 
+def odd_box_pixels(length_km, step_km):
+    """
+    Odd number of pixels (at least 1) closest to a length [km] for one grid step [km]: max(1, round(L / step)) | 1.
+
+    Args:
+        length_km: float
+            Length of the box side [km].
+        step_km: float
+            Length of one grid step [km].
+
+    Returns:
+        npix: int
+            Odd number of pixels.
+    """
+    return max(1, int(round(length_km / step_km))) | 1
+
+
+def local_box_sizes(static, iy, ix):
+    """
+    Box sizes in pixels of the local metrics of one track: (label, size) per box of static["boxes"].
+
+    On a grid with one pixel length (area_method 'fixed') these are the square sizes of static["boxes"]. On a lat/lon grid
+    (static["step_len"] set, area_method 'latlon') each box of L km is L km wide in x and in y at the centre of the swath:
+    (odd_box_pixels(L, y step), odd_box_pixels(L, x step)) with the lengths of one grid step in x and y [km] at the pixel of
+    the mean row and column of the track's pixels.
+
+    Args:
+        static: dict
+            boxes (list of (label, pixels)), and on lat/lon grids box_km (list of (label, km)) and step_len (tuple of two
+            2D arrays: km of one grid step in x and in y).
+        iy, ix: np.ndarray (int)
+            Grid row and column of the pixels of the track.
+
+    Returns:
+        sizes: list
+            int (square box) or tuple (pixels in y, pixels in x) per box, in the order of static["boxes"].
+    """
+    # Uniform grid: one square size per box for all tracks
+    step_len = static.get("step_len")
+    if step_len is None or iy.size == 0:
+        return [px for _, px in static["boxes"]]
+    # Lat/lon grid: grid-step lengths at the centre pixel of the track
+    lx, ly = step_len
+    yc = int(np.clip(np.round(np.mean(iy)), 0, lx.shape[0] - 1))
+    xc = int(np.clip(np.round(np.mean(ix)), 0, lx.shape[1] - 1))
+    return [(odd_box_pixels(km, float(ly[yc, xc])), odd_box_pixels(km, float(lx[yc, xc]))) for _, km in static["box_km"]]
+
+
 def precip_features(rain, swath, conv, y0, x0, lon, lat, pixel_area, pixel_length, rr_thresh, heavy_thresh, nmaxpf,
-                    min_npix):
+                    min_npix, shape_km=False, min_area=None):
     """
     Precipitation features (PFs) of one track in one window: connected pixels of the swath with rain rate above
     rr_thresh, largest first. rain, swath, conv are patches (bounding box of the swath, origin y0, x0 in the grid).
     Returns dict of arrays (nmaxpf,) with the names of PF_NAMES (pf_npf is the number of PFs found).
+
+    Args:
+        rain, swath, conv: np.ndarray
+            Patches (h, w): rain rate, swath mask of the track, convective mask.
+        y0, x0: int
+            Origin of the patch in the grid.
+        lon, lat: np.ndarray
+            Longitude and latitude of the grid (2D) [degrees].
+        pixel_area: float or np.ndarray
+            Pixel area of the grid [km^2] (scalar or 2D).
+        pixel_length: float
+            Length of one pixel [km] for the shape statistics when shape_km is False.
+        rr_thresh, heavy_thresh: float
+            Rain rate thresholds of the PFs and of the heavy rain [mm/h].
+        nmaxpf: int
+            Number of PFs saved.
+        min_npix: int
+            Minimum number of pixels of a PF.
+        shape_km: bool, default=False
+            True (area_method 'latlon'): major/minor axis, aspect ratio, orientation (from north, positive towards east),
+            eccentricity and perimeter in km from the local grid steps (feature_shape.feature_shape_km). False:
+            regionprops in pixels times pixel_length.
+        min_area: float, default=None
+            Minimum PF area [km^2]. With a 2D pixel_area the minimum number of pixels of each PF is ceil(min_area / mean
+            pixel area of the PF) (ft_utilities.local_min_npix) instead of min_npix. None or <= 0: min_npix.
+
+    Returns:
+        out: dict
+            Arrays (nmaxpf,) with the names of PF_NAMES.
     """
     out = {name: np.full(nmaxpf, np.nan, dtype=np.float32) for name in PF_NAMES}
     out["pf_npf"] = np.array([0.0], dtype=np.float32)
@@ -241,11 +321,22 @@ def precip_features(rain, swath, conv, y0, x0, lon, lat, pixel_area, pixel_lengt
     if n == 0:
         return out
     sizes = np.bincount(labels.ravel(), minlength=n + 1)[1:]
-    keep = np.flatnonzero(sizes >= min_npix) + 1
+    if np.ndim(pixel_area) == 2 and min_area is not None and min_area > 0:
+        # Lat/lon grid: minimum pixel count of each PF from its own mean pixel area
+        patch_area = pixel_area[y0:y0 + rain.shape[0], x0:x0 + rain.shape[1]]
+        min_npix_pf = local_min_npix(labels, patch_area, min_area, rounding="ceil")[0][1:]
+        keep = np.flatnonzero(sizes >= min_npix_pf) + 1
+    else:
+        # Uniform grid: one minimum pixel count
+        keep = np.flatnonzero(sizes >= min_npix) + 1
     if keep.size == 0:
         return out
     order = keep[np.argsort(-sizes[keep - 1], kind="stable")]
     out["pf_npf"] = np.array([float(order.size)], dtype=np.float32)
+    # Grid steps (km east/north of one step in x and y) of the pixels of the patch, for the shape statistics in km
+    if shape_km:
+        grid_step = box_grid_step_vectors(lat, lon, y0, y0 + rain.shape[0], x0, x0 + rain.shape[1])
+    # Loop over the PFs, largest first
     for r, lab in enumerate(order[:nmaxpf]):
         m = labels == lab
         iy, ix = np.nonzero(m)
@@ -272,16 +363,26 @@ def precip_features(rain, swath, conv, y0, x0, lon, lat, pixel_area, pixel_lengt
         imax = int(np.nanargmax(v))
         out["pf_lon_maxrainrate"][r], out["pf_lat_maxrainrate"][r] = lon[gy[imax], gx[imax]], lat[gy[imax], gx[imax]]
         rp = regionprops(m.astype(np.uint8), intensity_image=np.where(m, np.nan_to_num(rain), 0.0))[0]
-        out["pf_eccentricity"][r] = rp.eccentricity
-        out["pf_majoraxis"][r] = rp.axis_major_length * pixel_length
-        try:
-            out["pf_minoraxis"][r] = rp.axis_minor_length * pixel_length
-        except ValueError:
-            pass
+        if shape_km:
+            # Lat/lon grid: shape statistics in km from the local grid steps of the PF pixels
+            shape = feature_shape_km(m, grid_step, perimeter=True, perimeter_pixels=rp.perimeter)
+            out["pf_eccentricity"][r] = shape["eccentricity"]
+            out["pf_majoraxis"][r] = shape["majoraxis"]
+            out["pf_minoraxis"][r] = shape["minoraxis"]
+            out["pf_orientation"][r] = shape["orientation"]
+            out["pf_perimeter"][r] = shape["perimeter"]
+        else:
+            # Fixed pixel size: regionprops in pixels times the pixel length
+            out["pf_eccentricity"][r] = rp.eccentricity
+            out["pf_majoraxis"][r] = rp.axis_major_length * pixel_length
+            try:
+                out["pf_minoraxis"][r] = rp.axis_minor_length * pixel_length
+            except ValueError:
+                pass
+            out["pf_orientation"][r] = rp.orientation * (180.0 / pi)
+            out["pf_perimeter"][r] = rp.perimeter * pixel_length
         if out["pf_minoraxis"][r] > 0:
             out["pf_aspectratio"][r] = out["pf_majoraxis"][r] / out["pf_minoraxis"][r]
-        out["pf_orientation"][r] = rp.orientation * (180.0 / pi)
-        out["pf_perimeter"][r] = rp.perimeter * pixel_length
         for (cy, cx), (nlon, nlat) in (
                 (rp.centroid, ("pf_lon_centroid", "pf_lat_centroid")),
                 (rp.centroid_weighted, ("pf_lon_weightedcentroid", "pf_lat_weightedcentroid"))):
@@ -363,7 +464,8 @@ def trackpcp_stats_window(task, static):
         extra = reduce_by_track(trk_s, pix_s, conv_s, starts, ends, field_flat, area, ["sum", "area", "count"], have_conv)
         # volumetric rain: sum(rate x area), computed with the pixel areas
         vals = field_flat[pix_s].astype(np.float64)
-        area_pix = area[pix_s] if np.ndim(area) else np.full(vals.shape, float(area))
+        # Pixel areas of the swath pixels (flat indices into a 2D area on lat/lon grids)
+        area_pix = np.ravel(area)[pix_s] if np.ndim(area) else np.full(vals.shape, float(area))
         fin = np.isfinite(vals)
         subsets = {"": np.ones(vals.shape, bool)}
         if have_conv:
@@ -408,7 +510,8 @@ def trackpcp_stats_window(task, static):
             swath[iy, ix] = True
             cmask[iy, ix] = conv_s[sl]
             res = precip_features(rain, swath, cmask, y0, x0, lon, lat, area, pixel_length, static["rain_thresh"],
-                                  heavy_thresh, nmaxpf, min_npix)
+                                  heavy_thresh, nmaxpf, min_npix, shape_km=static.get("shape_km", False),
+                                  min_area=static.get("pf_min_area"))
             for name in PF_NAMES:
                 if name == "pf_npf":
                     pf[name][gpos[j], 0] = res[name][0]
@@ -424,11 +527,26 @@ def trackpcp_stats_window(task, static):
 # Step 2: accumulation per (track, pixel)
 ########################################################################################################################
 def local_box_mean_max(depth_patch, sizes_px):
-    """Maximum over space of the mean of depth_patch in a box of s x s pixels (zero outside the patch), for each s."""
+    """
+    Maximum over space of the mean of depth_patch in a box of s x s pixels (zero outside the patch), for each s.
+
+    Args:
+        depth_patch: np.ndarray (2D)
+            Values of the patch (0 outside the track).
+        sizes_px: list
+            Box sizes: int s (s x s pixels) or tuple (sy, sx) (sy pixels in y, sx in x, lat/lon grids).
+
+    Returns:
+        out: list of float
+            Largest box mean per size.
+    """
     out = []
+    # Loop over the box sizes
     for s in sizes_px:
-        pad = s // 2 + 1
+        # Pad by half the largest side so that every box centred in the patch fits
+        pad = (max(s) if isinstance(s, tuple) else s) // 2 + 1
         padded = np.pad(depth_patch, pad, mode="constant")
+        # Box mean at every pixel and its maximum
         out.append(float(ndimage.uniform_filter(padded, size=s, mode="constant", cval=0.0).max()))
     return out
 
@@ -464,7 +582,9 @@ def trackpcp_accum_window(task, static):
             h, w = int(iy.max()) + 1, int(ix.max()) + 1
             patch = np.zeros((h, w), dtype=np.float32)
             patch[iy, ix] = d_s[starts[j]:ends[j]]
-            for (label, _), val in zip(boxes, local_box_mean_max(patch, sizes)):
+            # Box sizes in pixels of this track (km boxes from the local grid steps on lat/lon grids)
+            sizes_j = local_box_sizes(static, iy + y0, ix + x0) if static.get("step_len") is not None else sizes
+            for (label, _), val in zip(boxes, local_box_mean_max(patch, sizes_j)):
                 local[label][j] = val / window_h
     out["local_tracks"] = trk_s[starts] if starts.size else np.zeros(0, dtype=np.int32)
     out["local_rate"] = local
@@ -538,16 +658,26 @@ def trackpcp_metrics_block(task, static):
         h, w = int(iy.max() - y0) + 1, int(ix.max() - x0) + 1
         patch = np.zeros((h, w), dtype=np.float32)
         patch[iy - y0, ix - x0] = v
-        for (label, _), val in zip(boxes, local_box_mean_max(patch, sizes)):
+        # Box sizes in pixels of this track (km boxes from the local grid steps on lat/lon grids)
+        sizes_j = local_box_sizes(static, iy, ix) if static.get("step_len") is not None else sizes
+        for (label, _), val in zip(boxes, local_box_mean_max(patch, sizes_j)):
             out[f"local_depth_mm_{label}"][j] = val
         labels, nl = ndimage.label(patch >= cthresh)
         if nl > 0:
             cvol = ndimage.sum(patch, labels, index=np.arange(1, nl + 1))
             cnpix = np.bincount(labels.ravel(), minlength=nl + 1)[1:]
             best = int(np.argmax(cvol))
-            amean = float(area_p.mean())
-            out["cluster_area_km2"][j] = cnpix[best] * amean
-            out["cluster_vol_1e6m3"][j] = cvol[best] * amean * 1e-3
+            if np.ndim(area):
+                # Lat/lon grid: area and volume of the cluster from the area of each of its pixels
+                cy, cx = np.nonzero(labels == best + 1)
+                area_c = area[cy + y0, cx + x0]
+                out["cluster_area_km2"][j] = float(np.nansum(area_c))
+                out["cluster_vol_1e6m3"][j] = float(np.nansum(patch[cy, cx] * area_c)) * 1e-3
+            else:
+                # Uniform grid: pixel count times the pixel area
+                amean = float(area_p.mean())
+                out["cluster_area_km2"][j] = cnpix[best] * amean
+                out["cluster_vol_1e6m3"][j] = cvol[best] * amean * 1e-3
         else:
             out["cluster_area_km2"][j] = 0.0
             out["cluster_vol_1e6m3"][j] = 0.0

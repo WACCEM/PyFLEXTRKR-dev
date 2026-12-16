@@ -9,6 +9,7 @@ from pyflextrkr.steiner_func import expand_conv_core, expand_conv_core_edt, expa
 from pyflextrkr.echotop_func import echotop_height, echotop_height_fast
 from pyflextrkr.netcdf_io import write_radar_cellid
 from pyflextrkr.hp_utilities import remap_healpix_to_latlon_grid
+from pyflextrkr.ft_utilities import get_pixel_area
 
 def idcells_reflectivity(
     input_filename,
@@ -135,6 +136,14 @@ def idcells_reflectivity(
             maxConvRadius,
         )
 
+        # Pixel area for the minimum core/cell areas: 2D [km^2] on a lat/lon grid (area_method 'latlon', the grid of the
+        # data), None otherwise (dx * dy)
+        steiner_pixel_area = None
+        if config.get("area_method", "fixed") == "latlon":
+            _pa = get_pixel_area(config)
+            if np.ndim(_pa) == 2 and np.shape(_pa) == np.shape(refl):
+                steiner_pixel_area = _pa
+
         # Run Steiner classification
         steiner_result = mod_steiner_classification(
             types_steiner, refl, mask_goodvalues, dx, dy,
@@ -152,6 +161,7 @@ def idcells_reflectivity(
             return_diag=return_diag,
             convolve_method=convolve_method,
             dilate_method=dilate_method,
+            pixel_area=steiner_pixel_area,
         )
         
         # Extract main outputs

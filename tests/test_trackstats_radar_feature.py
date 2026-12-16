@@ -144,7 +144,9 @@ def _run_stats(tmpdir, **extra_config):
     trackmerge = np.zeros(nfeatures, dtype=np.int32)
     tracksplit = np.zeros(nfeatures, dtype=np.int32)
     trackreset = np.zeros(nfeatures, dtype=np.int32)
-    cloudidfile = stringtochar(np.array([cloudid_fname], dtype='S'))[0]
+    # One byte per character (what the tracking passes in); stringtochar of netCDF4 >= 1.7.4 rejects a
+    # 0-d result here, so the char array is built directly
+    cloudidfile = np.array(list(cloudid_fname), dtype='S1')
 
     config = {
         'tracking_outpath': str(tmpdir) + "/",
