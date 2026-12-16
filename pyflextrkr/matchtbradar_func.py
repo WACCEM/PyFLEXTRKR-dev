@@ -9,7 +9,8 @@ from math import pi
 from scipy.stats import skew
 import warnings
 from pyflextrkr.ftfunctions import sort_renumber, get_cloud_boundary, circular_mean, periodic_domain_size
-from pyflextrkr.ft_utilities import subset_ds_geolimit, get_pixel_area
+from pyflextrkr.ft_utilities import subset_ds_geolimit, get_pixel_area, remove_features_below_local_min
+from pyflextrkr.feature_shape import box_grid_step_vectors, feature_shape_km
 
 def matchtbpf_singlefile(
     cloudid_filename,
@@ -370,10 +371,16 @@ def matchtbpf_singlefile(
                     # minx/miny reflect compact bounding box; slice always matches sub_rainrate_map.shape
                     if area_method == "latlon":
                         sub_pixel_area = _pixel_area[miny:maxy, minx:maxx]
-                        mean_pixelength = np.sqrt(np.nanmean(_pixel_area))
+                        mean_pixelength = None
+                        # Grid steps (km east/north of one step in x and y) of the pixels of the box, for the shape
+                        # statistics in km (the box is in the rolled domain if the cloud was rolled)
+                        sub_grid_step = box_grid_step_vectors(
+                            lat, lon, miny, maxy, minx, maxx, shift_y=shift_y_top, shift_x=shift_x_right,
+                        )
                     else:
                         sub_pixel_area = None
                         mean_pixelength = pixel_radius
+                        sub_grid_step = None
 
                     # Calculate total rainfall within the cold cloud shield
                     total_rain[imatchcloud] = np.nansum(sub_rainrate_map)
@@ -432,6 +439,13 @@ def matchtbpf_singlefile(
                             min_npix = np.ceil(mcs_core_min_area / np.nanmean(sub_pixel_area)).astype(int)
                         else:
                             min_npix = np.ceil(mcs_core_min_area / (pixel_radius ** 2)).astype(int)
+                        # Lat/lon grid: remove the cores smaller than mcs_core_min_area with the minimum pixel count of each
+                        # core from its own mean pixel area (npix > ceil(mcs_core_min_area / mean area), the test below)
+                        if area_method == "latlon":
+                            ccnumberlabelmap = remove_features_below_local_min(
+                                ccnumberlabelmap, sub_pixel_area, mcs_core_min_area, rounding="ceil", strict=True,
+                            )
+                            min_npix = 0
                         # Sort and renumber convective cores
                         cc_number, cc_npix = sort_renumber(ccnumberlabelmap, min_npix)
                         # Update convective core arrays after sorting and renumbering
@@ -457,6 +471,7 @@ def matchtbpf_singlefile(
                                 sub_echotop50_map,
                                 sub_pixel_area=sub_pixel_area,
                                 mean_pixelength=mean_pixelength,
+                                sub_grid_step=sub_grid_step,
                                 roll_flag=roll_flag, shift_x_right=shift_x_right,
                                 shift_y_top=shift_y_top, xdim=xdim, ydim=ydim,
                             )
@@ -550,6 +565,13 @@ def matchtbpf_singlefile(
                         else:
                             min_npix = np.ceil(pf_link_area_thresh / (pixel_radius ** 2)).astype(int)
 
+                        # Lat/lon grid: remove the PFs smaller than pf_link_area_thresh with the minimum pixel count of each
+                        # PF from its own mean pixel area (npix > ceil(pf_link_area_thresh / mean area), the test below)
+                        if area_method == "latlon":
+                            pfnumberlabelmap = remove_features_below_local_min(
+                                pfnumberlabelmap, sub_pixel_area, pf_link_area_thresh, rounding="ceil", strict=True,
+                            )
+                            min_npix = 0
                         # Sort and renumber PFs, and remove small PFs
                         pf_number, pf_npix = sort_renumber(pfnumberlabelmap, min_npix)
                         # Update number of PFs after sorting and renumbering
@@ -576,6 +598,7 @@ def matchtbpf_singlefile(
                                 sub_echotop50_map,
                                 sub_pixel_area=sub_pixel_area,
                                 mean_pixelength=mean_pixelength,
+                                sub_grid_step=sub_grid_step,
                                 roll_flag=roll_flag, shift_x_right=shift_x_right,
                                 shift_y_top=shift_y_top, xdim=xdim, ydim=ydim,
                             )
@@ -1084,6 +1107,7 @@ def calc_cc_stats(
         sub_echotop50_map,
         sub_pixel_area=None,
         mean_pixelength=None,
+        sub_grid_step=None,
         roll_flag=False, shift_x_right=0, shift_y_top=0, xdim=None, ydim=None,
 ):
     """
@@ -1110,6 +1134,22 @@ def calc_cc_stats(
         sub_echotop40_map:
         sub_echotop45_map:
         sub_echotop50_map:
+        sub_pixel_area: np.array(), default=None
+            Subsetted 2D pixel area [km^2] (area_method 'latlon'). None: pixel_radius**2.
+        mean_pixelength: float, default=None
+            Length [km] of one pixel for the shape statistics when sub_grid_step is None. None: pixel_radius.
+        sub_grid_step: np.array(), default=None
+            Grid-step vectors of the subsetted region, shape (4, subdimy, subdimx) [km per grid step]: x_east,
+            x_north, y_east, y_north (feature_shape.box_grid_step_vectors). If given (area_method 'latlon'), the major/
+            minor axis, aspect ratio, orientation (from north, positive towards east), eccentricity and perimeter are
+            measured in km with the local grid steps (feature_shape.feature_shape_km). None: regionprops in pixels
+            times one pixel length (area_method 'fixed').
+        roll_flag: bool, default=False
+            Flag to indicate if the data is rolled.
+        shift_x_right, shift_y_top: int, default=0
+            Roll of the domain in x and y of the subsetted region (np.roll convention).
+        xdim, ydim: int, default=None
+            Dimensions of the full domain.
 
     Returns:
         cc_stats_dict: dictionary
@@ -1211,20 +1251,31 @@ def calc_cc_stats(
                 intensity_image=_sub_reflectivity_map,
             )
 
-            cceccentricity[icc - 1] = ccproperties[0].eccentricity
-            _pixel_length = mean_pixelength if mean_pixelength is not None else pixel_radius
-            ccmajoraxis[icc - 1] = ccproperties[0].axis_major_length * _pixel_length
+            if sub_grid_step is not None:
+                # Lat/lon grid: shape statistics in km from the local grid steps of the core pixels
+                shape_km = feature_shape_km(iiccflagmap, sub_grid_step, perimeter=True,
+                                            perimeter_pixels=ccproperties[0].perimeter)
+                cceccentricity[icc - 1] = shape_km["eccentricity"]
+                ccmajoraxis[icc - 1] = shape_km["majoraxis"]
+                ccminoraxis[icc - 1] = shape_km["minoraxis"]
+                ccorientation[icc - 1] = shape_km["orientation"]
+                ccperimeter[icc - 1] = shape_km["perimeter"]
+            else:
+                # Fixed pixel size: regionprops in pixels times the pixel length
+                cceccentricity[icc - 1] = ccproperties[0].eccentricity
+                _pixel_length = mean_pixelength if mean_pixelength is not None else pixel_radius
+                ccmajoraxis[icc - 1] = ccproperties[0].axis_major_length * _pixel_length
 
-            # Need to treat minor axis length with an error except
-            # since the python algorithm occasionally throws an error.
-            try:
-                ccminoraxis[icc - 1] = (ccproperties[0].axis_minor_length * _pixel_length)
-            except ValueError:
-                pass
+                # Need to treat minor axis length with an error except
+                # since the python algorithm occasionally throws an error.
+                try:
+                    ccminoraxis[icc - 1] = (ccproperties[0].axis_minor_length * _pixel_length)
+                except ValueError:
+                    pass
+                ccorientation[icc - 1] = (ccproperties[0].orientation) * (180 / float(pi))
+                ccperimeter[icc - 1] = (ccproperties[0].perimeter * _pixel_length)
             if ~np.isnan(ccminoraxis[icc - 1]) or ~np.isnan(ccmajoraxis[icc - 1]):
                 ccaspectratio[icc - 1] = np.divide(ccmajoraxis[icc - 1], ccminoraxis[icc - 1])
-            ccorientation[icc - 1] = (ccproperties[0].orientation) * (180 / float(pi))
-            ccperimeter[icc - 1] = (ccproperties[0].perimeter * _pixel_length)
             # Guard against NaN before converting to int: regionprops centroid/
             # centroid_weighted can return NaN when the intensity image has no
             # valid positive weights (e.g. all-NaN or all-zero intensity_image).
@@ -1315,6 +1366,7 @@ def calc_pf_stats(
         sub_echotop50_map,
         sub_pixel_area=None,
         mean_pixelength=None,
+        sub_grid_step=None,
         roll_flag=False, shift_x_right=0, shift_y_top=0, xdim=None, ydim=None,
 ):
     """
@@ -1343,6 +1395,22 @@ def calc_pf_stats(
         sub_echotop40_map,
         sub_echotop45_map,
         sub_echotop50_map,
+        sub_pixel_area: np.array(), default=None
+            Subsetted 2D pixel area [km^2] (area_method 'latlon'). None: pixel_radius**2.
+        mean_pixelength: float, default=None
+            Length [km] of one pixel for the shape statistics when sub_grid_step is None. None: pixel_radius.
+        sub_grid_step: np.array(), default=None
+            Grid-step vectors of the subsetted region, shape (4, subdimy, subdimx) [km per grid step]: x_east,
+            x_north, y_east, y_north (feature_shape.box_grid_step_vectors). If given (area_method 'latlon'), the major/
+            minor axis, aspect ratio, orientation (from north, positive towards east), eccentricity and perimeter are
+            measured in km with the local grid steps (feature_shape.feature_shape_km). None: regionprops in pixels
+            times one pixel length (area_method 'fixed').
+        roll_flag: bool, default=False
+            Flag to indicate if the data is rolled.
+        shift_x_right, shift_y_top: int, default=0
+            Roll of the domain in x and y of the subsetted region (np.roll convention).
+        xdim, ydim: int, default=None
+            Dimensions of the full domain.
 
     Returns:
         pf_stats_dict: dictionary
@@ -1544,32 +1612,43 @@ def calc_pf_stats(
                 iipfflagmap,
                 intensity_image=_sub_rainrate_map,
             )
-            pfeccentricity[ipf - 1] = pfproperties[0].eccentricity
-            _pixel_length = mean_pixelength if mean_pixelength is not None else pixel_radius
-            pfmajoraxis[ipf - 1] = (
-                    pfproperties[0].axis_major_length * _pixel_length
-            )
-
-            # Need to treat minor axis length with an error except
-            # since the python algorithm occasionally throws an error.
-            try:
-                pfminoraxis[ipf - 1] = (
-                        pfproperties[0].axis_minor_length
-                        * _pixel_length
+            if sub_grid_step is not None:
+                # Lat/lon grid: shape statistics in km from the local grid steps of the PF pixels
+                shape_km = feature_shape_km(iipfflagmap, sub_grid_step, perimeter=True,
+                                            perimeter_pixels=pfproperties[0].perimeter)
+                pfeccentricity[ipf - 1] = shape_km["eccentricity"]
+                pfmajoraxis[ipf - 1] = shape_km["majoraxis"]
+                pfminoraxis[ipf - 1] = shape_km["minoraxis"]
+                pforientation[ipf - 1] = shape_km["orientation"]
+                pfperimeter[ipf - 1] = shape_km["perimeter"]
+            else:
+                # Fixed pixel size: regionprops in pixels times the pixel length
+                pfeccentricity[ipf - 1] = pfproperties[0].eccentricity
+                _pixel_length = mean_pixelength if mean_pixelength is not None else pixel_radius
+                pfmajoraxis[ipf - 1] = (
+                        pfproperties[0].axis_major_length * _pixel_length
                 )
-            except ValueError:
-                pass
+
+                # Need to treat minor axis length with an error except
+                # since the python algorithm occasionally throws an error.
+                try:
+                    pfminoraxis[ipf - 1] = (
+                            pfproperties[0].axis_minor_length
+                            * _pixel_length
+                    )
+                except ValueError:
+                    pass
+                pforientation[ipf - 1] = (
+                                             pfproperties[0].orientation
+                                         ) * (180 / float(pi))
+                pfperimeter[ipf - 1] = (
+                        pfproperties[0].perimeter * _pixel_length
+                )
             if ~np.isnan(pfminoraxis[ipf - 1]) or \
                     ~np.isnan(pfmajoraxis[ipf - 1]):
                 pfaspectratio[ipf - 1] = np.divide(
                     pfmajoraxis[ipf - 1], pfminoraxis[ipf - 1]
                 )
-            pforientation[ipf - 1] = (
-                                         pfproperties[0].orientation
-                                     ) * (180 / float(pi))
-            pfperimeter[ipf - 1] = (
-                    pfproperties[0].perimeter * _pixel_length
-            )
             # Guard against NaN before converting to int: regionprops centroid/
             # centroid_weighted can return NaN when the intensity image has no
             # valid positive weights (e.g. all-NaN or all-zero intensity_image).

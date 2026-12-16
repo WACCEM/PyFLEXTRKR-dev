@@ -642,7 +642,7 @@ are sorted by it. The numbers here are those of the E3SM ne120 year 2009 (7,608 
 | `accum_vol_1e6m3` | 10^6 m3 | the rain volume over its life: the sum of `accum_mm` x pixel area |
 | `swath_area_km2` | km2 | the area the MCS covered (all its pixels) |
 | `area_ge25mm_km2`, `area_ge50mm_km2`, `area_ge100mm_km2` | km2 | the area with `accum_mm` of at least 25, 50 and 100 mm (`trackpcp_accum_thresholds_mm`) |
-| `local_depth_mm_30km`, `_50km`, `_90km` | mm | the largest mean `accum_mm` in a box of 3 x 3, 5 x 5 and 9 x 9 pixels (`trackpcp_box_km`, 0.1 degree pixels; pixels of the box outside the swath count as 0) |
+| `local_depth_mm_30km`, `_50km`, `_90km` | mm | the largest mean `accum_mm` in a box of 3 x 3, 5 x 5 and 9 x 9 pixels (`trackpcp_box_km`, 0.1 degree pixels; pixels of the box outside the swath count as 0). With `area_method: latlon` the box is L km wide in x and y at the track's latitude (more pixels in x away from the equator, see [area_method_latlon.md](area_method_latlon.md)) |
 | `local_rate_mm_h_30km`, `_50km`, `_90km` | mm/h | the largest box mean of the hourly rain rate in any hour of the life (the same boxes) |
 | `cluster_area_km2`, `cluster_vol_1e6m3` | km2, 10^6 m3 | of the connected regions with `accum_mm` of at least `trackpcp_cluster_thresh_mm` (50 mm), the one with the largest volume: its area and its volume (0 if no pixel reaches it) |
 | `start_time`, `end_time` | s | the first and the last time of the track (seconds since 1970-01-01 UTC) |

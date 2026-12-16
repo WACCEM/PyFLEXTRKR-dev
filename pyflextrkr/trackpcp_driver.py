@@ -41,6 +41,7 @@ import dask.array as da
 
 from pyflextrkr.ft_utilities import (
     subset_files_timerange, data_time_windows, match_pairs_to_windows, get_pixel_area,
+    compute_grid_step_vectors,
 )
 from pyflextrkr.trackvar_io import open_data_source, class_info
 from pyflextrkr.parallel_utils import run_bounded
@@ -304,6 +305,22 @@ def plan_windows(config, S, T, source, pixel_files, pixel_bt, include_empty=Fals
     return tasks, {"n_pairs": n_pairs, "n_pairs_no_file": n_nofile}
 
 
+def grid_step_lengths(lat, lon):
+    """
+    Lengths [km] of one grid step in x and in y at every pixel (ft_utilities.compute_grid_step_vectors).
+
+    Args:
+        lat, lon: np.ndarray (2D)
+            Latitude and longitude of the grid [degrees].
+
+    Returns:
+        (lx, ly): tuple of np.ndarray (2D float32)
+            km of one step in x and in y.
+    """
+    x_east, x_north, y_east, y_north = compute_grid_step_vectors(lat, lon)
+    return np.hypot(x_east, x_north).astype(np.float32), np.hypot(y_east, y_north).astype(np.float32)
+
+
 def build_static(config, S, T, source, pixel_files, extra=None):
     """Read-only data shared by all tasks."""
     logger = logging.getLogger(__name__)
@@ -325,6 +342,8 @@ def build_static(config, S, T, source, pixel_files, extra=None):
         "class_values": S["classes"], "class_priority": S["class_priority"] or (
             T["class_values"] if T["class_values"] is not None else None),
         "pixel_area": area, "pixel_length": pixel_length, "window_sec": S["window_sec"], "stats": S["stats"],
+        # shape statistics of the PFs in km from the local grid steps on lat/lon grids (2D pixel area: area_method latlon)
+        "shape_km": bool(np.ndim(area)),
         "stats_prefix": S["stats_prefix"], "precip": S["precip"], "rain_thresh": S["rain_thresh"],
         "heavy_thresh": S["heavy_thresh"], "nmaxpf": S["nmaxpf"],
         "pf_min_npix": int(np.ceil(S["pf_min_area"] / mean_area)) if S["pf_min_area"] > 0 else 1,
@@ -333,6 +352,12 @@ def build_static(config, S, T, source, pixel_files, extra=None):
         "boxes": [(f"{k:g}km", max(1, int(round(k / dx))) | 1) for k in S["box_km"]],
         "accum_thresholds": S["accum_thresholds"], "cluster_thresh": S["cluster_thresh"], "nx": lon.shape[1],
         "pcp_thresh": S["pcp_thresh"],
+        # Minimum PF area [km^2]: per PF with its own mean pixel area on lat/lon grids (precip_features)
+        "pf_min_area": float(S["pf_min_area"]) if S["pf_min_area"] > 0 else None,
+        # Lat/lon grids: box sizes [km] and lengths of one grid step in x and y [km] for boxes of L km at each track
+        # (trackpcp_func.local_box_sizes); None on uniform grids (square boxes of static["boxes"])
+        "box_km": [(f"{k:g}km", float(k)) for k in S["box_km"]],
+        "step_len": grid_step_lengths(lat, lon) if np.ndim(area) else None,
     }
     if extra:
         static.update(extra)

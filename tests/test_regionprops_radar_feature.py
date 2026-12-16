@@ -142,7 +142,7 @@ class TestWorkerAgainstTrackstats:
         config = worker_config(tracking_outpath=os.path.dirname(cloudid) + "/", feature_type='radar_feature',
                                terrain_file=None, rangemask_varname=None)
         ts, _ = calc_stats_singlefile(
-            np.array([1, 2, 3], dtype=np.int32), stringtochar(np.array([os.path.basename(cloudid)], dtype='S'))[0],
+            np.array([1, 2, 3], dtype=np.int32), np.array(list(os.path.basename(cloudid)), dtype='S1'),
             np.ones(3, dtype=np.int32), np.zeros(3, dtype=np.int32), np.zeros(3, dtype=np.int32),
             np.zeros(3, dtype=np.int32), config,
         )

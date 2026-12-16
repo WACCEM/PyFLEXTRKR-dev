@@ -8,6 +8,7 @@ from skimage.measure import regionprops
 from skimage.measure import label as sklabel
 from pyflextrkr.ftfunctions import circular_mean
 from pyflextrkr.ft_utilities import get_pixel_area
+from pyflextrkr.feature_shape import regionprops_shape_km
 
 def calc_stats_singlefile(
         tracknumbers,
@@ -293,8 +294,11 @@ def calc_stats_singlefile(
             file_dbz_filled[np.isnan(file_dbz_filled)] = -9999.
             feature_regionprops = regionprops(file_corecold_cloudnumber, intensity_image=file_dbz_filled)
             props_by_label = {p.label: p for p in feature_regionprops}
+            # Pixel length for the shape statistics: 'latlon' measures them in km from the local grid steps of each
+            # feature (feature_shape.regionprops_shape_km, mean_pixelength None), 'fixed' uses regionprops in pixels
+            # times pixel_radius
             if area_method == "latlon":
-                mean_pixelength = np.sqrt(np.nanmean(pixel_area))
+                mean_pixelength = None
             else:
                 mean_pixelength = pixel_radius
 
@@ -318,7 +322,11 @@ def calc_stats_singlefile(
             if conv_sublabels.max() > 0:
                 for sp in regionprops(conv_sublabels):
                     parent_label = int(conv_feature_vals[sp.coords[0][0], sp.coords[0][1]])
-                    axis_len_km = sp.axis_major_length * mean_pixelength
+                    # Major axis of the convective sub-region [km]
+                    if mean_pixelength is None:
+                        axis_len_km = regionprops_shape_km(sp, latitude, longitude)["majoraxis"]
+                    else:
+                        axis_len_km = sp.axis_major_length * mean_pixelength
                     if axis_len_km > conv_majoraxis_by_label.get(parent_label, 0.0):
                         conv_majoraxis_by_label[parent_label] = axis_len_km
 
@@ -603,15 +611,25 @@ def calc_stats_singlefile(
                     # looked up from the whole-file regionprops computed above
                     fp = props_by_label.get(cloudnumber_map, None)
                     if fp is not None:
-                        out_eccentricity[itrack] = fp.eccentricity
-                        out_majoraxis[itrack] = fp.axis_major_length * mean_pixelength
-                        try:
-                            out_minoraxis[itrack] = fp.axis_minor_length * mean_pixelength
-                        except ValueError:
-                            pass
+                        if mean_pixelength is None:
+                            # Lat/lon grid: shape statistics in km from the local grid steps of the feature pixels
+                            # (orientation from north, positive towards east)
+                            shape_km = regionprops_shape_km(fp, latitude, longitude)
+                            out_eccentricity[itrack] = shape_km["eccentricity"]
+                            out_majoraxis[itrack] = shape_km["majoraxis"]
+                            out_minoraxis[itrack] = shape_km["minoraxis"]
+                            out_orientation[itrack] = shape_km["orientation"]
+                        else:
+                            # Fixed pixel size: regionprops in pixels times the pixel length
+                            out_eccentricity[itrack] = fp.eccentricity
+                            out_majoraxis[itrack] = fp.axis_major_length * mean_pixelength
+                            try:
+                                out_minoraxis[itrack] = fp.axis_minor_length * mean_pixelength
+                            except ValueError:
+                                pass
+                            out_orientation[itrack] = fp.orientation * (180. / np.pi)
                         if (not np.isnan(out_minoraxis[itrack])) and (out_minoraxis[itrack] > 0):
                             out_aspectratio[itrack] = out_majoraxis[itrack] / out_minoraxis[itrack]
-                        out_orientation[itrack] = fp.orientation * (180. / np.pi)
 
                         # Reflectivity-weighted centroid: guard against NaN,
                         # which regionprops can return when the intensity

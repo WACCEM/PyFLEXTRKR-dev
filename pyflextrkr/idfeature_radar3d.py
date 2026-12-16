@@ -319,6 +319,9 @@ def idfeature_radar3d(
             return_diag=True,
             convolve_method=convolve_method,
             dilate_method=dilate_method,
+            # Lat/lon grid (2D pixel area, area_method 'latlon'): min_corearea / min_cellarea in pixels per core/cell
+            # from its own mean pixel area; scalar pixel area ('fixed'): dx * dy as before
+            pixel_area=pixel_area if (np.ndim(pixel_area) == 2 and np.shape(pixel_area) == np.shape(refl)) else None,
         )
         convsf = steiner_result['sclass']
         conv_core = steiner_result['score']

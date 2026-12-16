@@ -16,6 +16,7 @@ from skimage.measure import regionprops
 
 from pyflextrkr.ftfunctions import circular_mean
 from pyflextrkr.ft_utilities import get_pixel_area
+from pyflextrkr.feature_shape import regionprops_shape_km
 from pyflextrkr.steiner_func import dilate_label_conv_mask
 
 ECHOTOP_THRESHS = (10, 20, 30, 40, 50)
@@ -252,7 +253,9 @@ def regionprops_singlefile(
 
     ny, nx = feature_number.shape
     pixel_area = get_pixel_area(config)
-    mean_pixelength = np.sqrt(np.nanmean(pixel_area)) if area_method == "latlon" else pixel_radius
+    # Pixel length for the shape statistics: 'latlon' measures them in km from the local grid steps of each feature
+    # (feature_shape.regionprops_shape_km, mean_pixelength None), 'fixed' uses regionprops in pixels times pixel_radius
+    mean_pixelength = None if area_method == "latlon" else pixel_radius
 
     #########################################################################
     # Merged mask: one label per track (its position in the file arrays + 1) for the track's own feature
@@ -305,7 +308,12 @@ def regionprops_singlefile(
         group_parent = (unique_keys // stride).astype(np.int64)
         for gp in regionprops(group_map):
             parent = group_parent[gp.label - 1]
-            conv_major_by_label[parent] = max(conv_major_by_label[parent], gp.axis_major_length * mean_pixelength)
+            # Major axis of the group [km]
+            if mean_pixelength is None:
+                group_major = regionprops_shape_km(gp, latitude, longitude)["majoraxis"]
+            else:
+                group_major = gp.axis_major_length * mean_pixelength
+            conv_major_by_label[parent] = max(conv_major_by_label[parent], group_major)
 
     #########################################################################
     # Sum of the circular-equivalent diameters 2*sqrt(A_i/pi) of the convective cells (cell_number labels) in the merged mask
@@ -386,15 +394,25 @@ def regionprops_singlefile(
             out["conv_diameter_sum"][j] = diameter_by_label[rp.label]
 
         # Shape statistics and reflectivity-weighted centroid
-        out["eccentricity"][j] = rp.eccentricity
-        out["majoraxis"][j] = rp.axis_major_length * mean_pixelength
-        try:
-            out["minoraxis"][j] = rp.axis_minor_length * mean_pixelength
-        except ValueError:
-            pass
+        if mean_pixelength is None:
+            # Lat/lon grid: shape statistics in km from the local grid steps of the merged mask (orientation from
+            # north, positive towards east)
+            shape_km = regionprops_shape_km(rp, latitude, longitude)
+            out["eccentricity"][j] = shape_km["eccentricity"]
+            out["majoraxis"][j] = shape_km["majoraxis"]
+            out["minoraxis"][j] = shape_km["minoraxis"]
+            out["orientation"][j] = shape_km["orientation"]
+        else:
+            # Fixed pixel size: regionprops in pixels times the pixel length
+            out["eccentricity"][j] = rp.eccentricity
+            out["majoraxis"][j] = rp.axis_major_length * mean_pixelength
+            try:
+                out["minoraxis"][j] = rp.axis_minor_length * mean_pixelength
+            except ValueError:
+                pass
+            out["orientation"][j] = rp.orientation * (180. / np.pi)
         if (not np.isnan(out["minoraxis"][j])) and (out["minoraxis"][j] > 0):
             out["aspectratio"][j] = out["majoraxis"][j] / out["minoraxis"][j]
-        out["orientation"][j] = rp.orientation * (180. / np.pi)
         cw = rp.centroid_weighted
         if not (np.isnan(cw[0]) or np.isnan(cw[1])):
             yc, xc = int(round(cw[0])), int(round(cw[1]))
