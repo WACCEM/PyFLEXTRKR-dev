@@ -264,21 +264,11 @@ def matchtbpf_singlefile(
                         # pixel_area subsetting and centroid index arithmetic remain correct
                         minx, miny = r_minx, r_miny
                         maxx, maxy = r_maxx, r_maxy
-                        # Check there are pixels above the rainrate threshold
-                        if (sub_rainrate.size > 0) and \
-                            (sub_rainrate.shape[0] > 0) and \
-                            (sub_rainrate.shape[1] > 0) and \
-                            (np.any(sub_rainrate > pf_rr_thres)):
-                            sub_rainrate_map = sub_rainrate
-                            lon_roll = sub_lon
-                            lat_roll = sub_lat
-                            roll_flag = True
-                        else:
-                            sub_rainrate_map = sub_rainrate
-                            shift_x_right = 0
-                            shift_y_top = 0
-                            lon_roll = sub_lon
-                            lat_roll = sub_lat
+                        # Keep rolled maps and shifts consistent whenever the rolled slice is used
+                        sub_rainrate_map = sub_rainrate
+                        lon_roll = sub_lon
+                        lat_roll = sub_lat
+                        roll_flag = True
                     else:
                         # Isolate region over the cloud shield
                         sub_rainrate_map = np.copy(rainrate_map[miny:maxy, minx:maxx])
@@ -291,10 +281,12 @@ def matchtbpf_singlefile(
                     total_rain[imatchcloud] = np.nansum(sub_rainrate_map)
                     # Calculate volumetric rain (rain rate * pixel area)
                     if area_method == "latlon":
-                        # minx/miny always reflect the compact bounding box (updated to the
-                        # rolled box above when roll_flag=True), so this slice is always
-                        # MCS-sized and matches sub_rainrate_map.shape for any PBC direction.
-                        sub_pa = _pixel_area[miny:maxy, minx:maxx]
+                        if roll_flag:
+                            _rows = (np.arange(miny, maxy) - shift_y_top) % ydim
+                            _cols = (np.arange(minx, maxx) - shift_x_right) % xdim
+                            sub_pa = _pixel_area[np.ix_(_rows, _cols)]
+                        else:
+                            sub_pa = _pixel_area[miny:maxy, minx:maxx]
                         total_volrain[imatchcloud] = np.nansum(
                             sub_rainrate_map * sub_pa
                         )
@@ -336,8 +328,13 @@ def matchtbpf_singlefile(
 
                         # Calculate fraction of PF over land
                         if landmask is not None:
-                            # Subset landmask to current cloud area
-                            sublandmask = landmask[miny:maxy, minx:maxx]
+                            # Subset landmask to current cloud area (unrolling indices if PBC rolled)
+                            if roll_flag:
+                                _lm_rows = (np.arange(miny, maxy) - shift_y_top) % ydim
+                                _lm_cols = (np.arange(minx, maxx) - shift_x_right) % xdim
+                                sublandmask = landmask[np.ix_(_lm_rows, _lm_cols)]
+                            else:
+                                sublandmask = landmask[miny:maxy, minx:maxx]
                             # Count the number of grids within the specified land fraction range
                             npix_land = np.count_nonzero(
                                 (sublandmask[ipfy, ipfx] >= np.min(landfrac_thresh)) & \
@@ -372,7 +369,7 @@ def matchtbpf_singlefile(
                             sub_grid_step = box_grid_step_vectors(
                                 lat, lon, miny, maxy, minx, maxx, shift_y=shift_y_top, shift_x=shift_x_right,
                             )
-                            min_npix = np.ceil(pf_link_area_thresh / np.nanmean(sub_pixel_area)).astype(int)
+                            min_npix = 0
                         else:
                             sub_pixel_area = None
                             mean_pixelength = pixel_radius
@@ -385,7 +382,6 @@ def matchtbpf_singlefile(
                             pfnumberlabelmap = remove_features_below_local_min(
                                 pfnumberlabelmap, sub_pixel_area, pf_link_area_thresh, rounding="ceil", strict=True,
                             )
-                            min_npix = 0
                         # Sort and renumber PFs, and remove small PFs
                         pf_number, pf_npix = sort_renumber(pfnumberlabelmap, min_npix)
                         # Update number of PFs after sorting and renumbering
@@ -814,8 +810,14 @@ def calc_pf_stats(
                 iipflat_roll = lat_roll[iipfy, iipfx]
                 iipflon_v = iipflon_roll[~np.isnan(iipflon_roll)]
                 iipflat_v = iipflat_roll[~np.isnan(iipflat_roll)]
-                pflon[ipf - 1] = circular_mean(iipflon_v, lon_min, lon_max) if len(iipflon_v) > 0 else fillval_f
-                pflat[ipf - 1] = circular_mean(iipflat_v, lat_min, lat_max) if len(iipflat_v) > 0 else fillval_f
+                if len(iipflon_v) > 0:
+                    pflon[ipf - 1] = circular_mean(iipflon_v, lon_min, lon_max) if shift_x_right != 0 else np.nanmean(iipflon_v)
+                else:
+                    pflon[ipf - 1] = fillval_f
+                if len(iipflat_v) > 0:
+                    pflat[ipf - 1] = circular_mean(iipflat_v, lat_min, lat_max) if shift_y_top != 0 else np.nanmean(iipflat_v)
+                else:
+                    pflat[ipf - 1] = fillval_f
             else:
                 pflon[ipf - 1] = np.nanmean(lon[iipfy[:] + miny, iipfx[:] + minx])
                 pflat[ipf - 1] = np.nanmean(lat[iipfy[:] + miny, iipfx[:] + minx])
@@ -927,14 +929,20 @@ def calc_pf_stats(
             if roll_flag and xdim is not None:
                 _lon_domain = periodic_domain_size(lon_min, lon_max, xdim)
                 _lat_domain = periodic_domain_size(lat_min, lat_max, ydim)
-                for _arr, _ref, _domain in [
-                    (pflon_centroid, pflon, _lon_domain),
-                    (pflon_weightedcentroid, pflon, _lon_domain),
-                    (pflon_maxrainrate, pflon, _lon_domain),
-                    (pflat_centroid, pflat, _lat_domain),
-                    (pflat_weightedcentroid, pflat, _lat_domain),
-                    (pflat_maxrainrate, pflat, _lat_domain),
-                ]:
+                _unwrap_pairs = []
+                if shift_x_right != 0:
+                    _unwrap_pairs.extend([
+                        (pflon_centroid, pflon, _lon_domain),
+                        (pflon_weightedcentroid, pflon, _lon_domain),
+                        (pflon_maxrainrate, pflon, _lon_domain),
+                    ])
+                if shift_y_top != 0:
+                    _unwrap_pairs.extend([
+                        (pflat_centroid, pflat, _lat_domain),
+                        (pflat_weightedcentroid, pflat, _lat_domain),
+                        (pflat_maxrainrate, pflat, _lat_domain),
+                    ])
+                for _arr, _ref, _domain in _unwrap_pairs:
                     _diff = _arr[ipf - 1] - _ref[ipf - 1]
                     if _diff > _domain / 2:
                         _arr[ipf - 1] -= _domain

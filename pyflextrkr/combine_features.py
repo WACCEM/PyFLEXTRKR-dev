@@ -272,9 +272,11 @@ def combine_features_with_share_boundary(
     nlabel = int(labels_in.max()) if labels_in.size > 0 else 0
     area0 = np.bincount(labels_in.ravel(), minlength=nlabel + 1)
     present0 = np.nonzero(area0[1:])[0] + 1
+    old_to_new_init = np.zeros(nlabel + 1, dtype=np.int64)
+    old_to_new_init[present0] = present0
     info = {
         "nfeatures_before": int(present0.size), "npasses": 0, "passes": [], "converged": True,
-        "old_to_new": np.arange(nlabel + 1), "groups": {},
+        "old_to_new": old_to_new_init, "groups": {},
     }
     # Nothing to combine
     if present0.size < 2 or (perim_frac_thresh is None and equiv_frac_thresh is None):
@@ -332,7 +334,7 @@ def combine_features_with_share_boundary(
         to_current = lut[to_current]
         info["npasses"] += 1
         info["passes"].append({
-            "nflagged": int(flagged.sum()), "nfeatures": int(np.unique(labels).size - 1),
+            "nflagged": int(flagged.sum()), "nfeatures": int(np.count_nonzero(np.unique(labels))),
             "pairs": merged_pairs.copy(),
         })
 

@@ -379,7 +379,10 @@ def write_radar_cellid(
             pass_varname = list(ds_pass.data_vars)
             # Loop over each pass out variable and add to the output dictionary
             for ivar in pass_varname:
-                var_dict[ivar] = (dim3d, ds_pass[ivar].data, ds_pass[ivar].attrs)
+                pass_data = np.asarray(ds_pass[ivar].data)
+                if pass_data.ndim == 2:
+                    pass_data = np.expand_dims(pass_data, axis=0)
+                var_dict[ivar] = (dim3d, pass_data, ds_pass[ivar].attrs)
 
     # Define xarray dataset
     ds_out = xr.Dataset(var_dict, coords=coord_dict, attrs=gattr_dict)
@@ -671,7 +674,10 @@ def write_radar_featureid(
         if ds_pass is not None:
             pass_varname = list(ds_pass.data_vars)
             for ivar in pass_varname:
-                var_dict[ivar] = (dim3d, ds_pass[ivar].data, ds_pass[ivar].attrs)
+                pass_data = np.asarray(ds_pass[ivar].data)
+                if pass_data.ndim == 2:
+                    pass_data = np.expand_dims(pass_data, axis=0)
+                var_dict[ivar] = (dim3d, pass_data, ds_pass[ivar].attrs)
 
     # Define xarray dataset
     ds_out = xr.Dataset(var_dict, coords=coord_dict, attrs=gattr_dict)

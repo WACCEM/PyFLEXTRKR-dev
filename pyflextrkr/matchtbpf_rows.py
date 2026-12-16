@@ -178,7 +178,7 @@ def match_tbpf_tracks_rows(config):
     # Every PF position is moved by whole periods to the side of the mean position of its cloud (meanlon, meanlat: continuous along the
     # track, trackstats_driver), one value at a time: a gap in the series of a PF slot or a PF that swaps its slot has no effect
     for coord, period in periods.items():
-        names = [v for v in flat3 if f"_{coord}" in v]
+        names = [v for v in flat3 if f"_{coord}" in v or f"core{coord}" in v]
         logger.info(f"Moving to the side of mean{coord} (period {period:.4f}): {names}")
         reference = fill_reference_gaps(entries[f"mean{coord}"], offsets)[:, None]
         for name in names:

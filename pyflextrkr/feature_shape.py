@@ -78,16 +78,64 @@ def box_grid_step_vectors(lat, lon, ymin, ymax, xmin, xmax, shift_y=0, shift_x=0
     rows = (np.arange(y0, y1) - shift_y) % ny
     cols = (np.arange(x0, x1) - shift_x) % nx
 
-    # Latitude/longitude of the box (2D), cast to float64 after the box is taken (casting the whole domain on every call
-    # cost ~10 ms per feature on a 1059 x 1799 grid; the values are the same)
-    if np.ndim(lat) == 1:
-        lon_box, lat_box = np.meshgrid(np.asarray(lon)[cols].astype(np.float64), np.asarray(lat)[rows].astype(np.float64))
-    else:
-        lat_box = np.asarray(lat)[np.ix_(rows, cols)].astype(np.float64)
-        lon_box = np.asarray(lon)[np.ix_(rows, cols)].astype(np.float64)
+    def _sub_latlon(r_idx, c_idx):
+        if np.ndim(lat) == 1:
+            lon_b, lat_b = np.meshgrid(np.asarray(lon)[c_idx].astype(np.float64), np.asarray(lat)[r_idx].astype(np.float64))
+            return lat_b, lon_b
+        return np.asarray(lat)[np.ix_(r_idx, c_idx)].astype(np.float64), np.asarray(lon)[np.ix_(r_idx, c_idx)].astype(np.float64)
 
-    # Grid-step vectors of the box with its margin, then the margin removed
-    vectors = compute_grid_step_vectors(lat_box, lon_box)
+    def _contiguous_runs(indices):
+        breaks = np.flatnonzero(np.diff(indices) != 1) + 1
+        starts = np.concatenate(([0], breaks))
+        ends = np.concatenate((breaks, [len(indices)]))
+        return [(int(s), int(e), int(indices[s]), int(indices[e - 1]) + 1) for s, e in zip(starts, ends)]
+
+    # Check for wrap seams (indices jumping from n-1 to 0). A global 360-deg x-seam is genuinely continuous on the
+    # sphere, whereas a regional x-seam or any y-seam introduces a large coordinate jump that corrupts np.gradient.
+    row_breaks = np.flatnonzero(np.diff(rows) != 1)
+    col_breaks = np.flatnonzero(np.diff(cols) != 1)
+    split_x = False
+    if col_breaks.size > 0:
+        # Test whether columns nx-1 and 0 are adjacent on the sphere (e.g. global 360-degree longitude grid)
+        lat_seam, lon_seam = _sub_latlon(rows, cols)
+        j = int(col_breaks[0])
+        dlon_seam = np.abs(((lon_seam[:, j + 1] - lon_seam[:, j] + 180.0) % 360.0) - 180.0)
+        dlat_seam = np.abs(lat_seam[:, j + 1] - lat_seam[:, j])
+        interior_cols = np.arange(max(0, cols[j] - 1), min(nx, cols[j] + 1))
+        if interior_cols.size >= 2:
+            lat_int, lon_int = _sub_latlon(rows, interior_cols)
+            dlon_int = np.nanmedian(np.abs(((lon_int[:, 1] - lon_int[:, 0] + 180.0) % 360.0) - 180.0))
+            dlat_int = np.nanmedian(np.abs(lat_int[:, 1] - lat_int[:, 0]))
+            step_int = max(np.hypot(dlon_int, dlat_int), 1e-6)
+            step_seam = np.nanmedian(np.hypot(dlon_seam, dlat_seam))
+            split_x = not np.isfinite(step_seam) or step_seam > 2.5 * step_int
+        else:
+            split_x = True
+
+    if row_breaks.size == 0 and not split_x:
+        # No non-spherical seam inside the box (common case, including global 360-deg date line)
+        lat_box, lon_box = _sub_latlon(rows, cols)
+        vectors = compute_grid_step_vectors(lat_box, lon_box)
+        return vectors[:, ymin - y0:ymax - y0, xmin - x0:xmax - x0]
+
+    # Split along non-spherical wrap seam(s) into contiguous domain segments with 1-pixel margins inside [0, n)
+    row_runs = _contiguous_runs(rows) if row_breaks.size > 0 else [(0, len(rows), int(rows[0]), int(rows[-1]) + 1)]
+    col_runs = _contiguous_runs(cols) if split_x else [(0, len(cols), None, None)]
+    vectors = np.full((4, len(rows), len(cols)), np.nan, dtype=np.float64)
+    for rs, re, r_lo, r_hi in row_runs:
+        r0, r1 = max(r_lo - 1, 0), min(r_hi + 1, ny)
+        r_idx = np.arange(r0, r1)
+        for cs, ce, c_lo, c_hi in col_runs:
+            if split_x:
+                c0, c1 = max(c_lo - 1, 0), min(c_hi + 1, nx)
+                c_idx = np.arange(c0, c1)
+                lat_seg, lon_seg = _sub_latlon(r_idx, c_idx)
+                v_seg = compute_grid_step_vectors(lat_seg, lon_seg)
+                vectors[:, rs:re, cs:ce] = v_seg[:, r_lo - r0:r_hi - r0, c_lo - c0:c_hi - c0]
+            else:
+                lat_seg, lon_seg = _sub_latlon(r_idx, cols)
+                v_seg = compute_grid_step_vectors(lat_seg, lon_seg)
+                vectors[:, rs:re, :] = v_seg[:, r_lo - r0:r_hi - r0, :]
     return vectors[:, ymin - y0:ymax - y0, xmin - x0:xmax - x0]
 
 
@@ -273,11 +321,18 @@ def perimeter_km(mask, vectors, perimeter_pixels=None):
     x0, x1 = max(cols.min() - 2, 0), min(cols.max() + 3, mask.shape[1])
     mask = mask[y0:y1, x0:x1]
     vectors = np.asarray(vectors)[:, y0:y1, x0:x1]
-    # Mean km per pixel unit along the boundary: Crofton length in km over the one with steps of one unit east/north
+    # Mean km per pixel unit along the boundary: mask unit vectors where grid-step vectors are non-finite so
+    # numerator and denominator sum over the exact same valid boundary crossings
+    valid_vec = np.isfinite(vectors).all(axis=0)
     unit = np.zeros((4,) + mask.shape)
     unit[0] = 1.0
     unit[3] = 1.0
-    return perimeter_pixels * crofton_perimeter(mask, vectors) / crofton_perimeter(mask, unit)
+    if not valid_vec.all():
+        unit[:, ~valid_vec] = np.nan
+    denom = crofton_perimeter(mask, unit)
+    if denom == 0.0 or not np.isfinite(denom):
+        return np.nan
+    return perimeter_pixels * crofton_perimeter(mask, vectors) / denom
 
 
 def feature_shape_km(mask, vectors, perimeter=False, perimeter_pixels=None):

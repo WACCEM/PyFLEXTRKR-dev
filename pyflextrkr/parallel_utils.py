@@ -16,13 +16,17 @@ import logging
 import traceback
 
 
+try:
+    _MALLOC_TRIM = ctypes.CDLL("libc.so.6").malloc_trim
+except (OSError, AttributeError):
+    _MALLOC_TRIM = None
+
+
 def release_memory():
     """Garbage collection and return of the freed heap to the OS (glibc); harmless where malloc_trim does not exist."""
     gc.collect()
-    try:
-        ctypes.CDLL("libc.so.6").malloc_trim(0)
-    except (OSError, AttributeError):
-        pass
+    if _MALLOC_TRIM is not None:
+        _MALLOC_TRIM(0)
 
 
 def _run_task(func, task, static):
@@ -111,45 +115,59 @@ def run_bounded(func, tasks, static=None, run_parallel=0, max_inflight=None, ret
     client = get_client()
     if max_inflight is None:
         max_inflight = 2 * _total_threads(client)
+    max_inflight = max(1, int(max_inflight))
     # scatter a list holding the object with hash=False: scattering a dict scatters its entries under their own
     # names, and equal-looking objects would be merged into one key
     static_future = client.scatter([static], broadcast=True, hash=False)[0] if static is not None else None
 
     ac = as_completed([])
-    pending = {}                       # future key -> (task index, attempt)
+    pending = {}                       # future key -> (task index, fut)
     queue = list(range(ntasks))[::-1]  # pop() takes the first task
     attempts = [0] * ntasks
 
     def submit(i):
         fut = client.submit(_run_task, func, tasks[i], static_future, pure=False)
-        pending[fut.key] = i
+        pending[fut.key] = (i, fut)
         ac.add(fut)
 
-    while queue and len(pending) < max_inflight:
-        submit(queue.pop())
-    ndone = 0
-    for fut in ac:
-        i = pending.pop(fut.key)
-        try:
-            result, err = fut.result()
-        except Exception:                               # noqa: BLE001 - e.g. a worker that died
-            result, err = None, traceback.format_exc()
-        fut.release()
-        if err is None:
-            if consume is not None:
-                consume(i, result)
-            else:
-                results[i] = result
-            ndone += 1
-            report(ndone + len(failed))
-        elif attempts[i] < retries:
-            attempts[i] += 1
-            logger.warning(f"{label} {i} failed, submitting it again:\n{err}")
-            submit(i)
-        else:
-            logger.warning(f"{label} {i} failed for good:\n{err}")
-            failed.append(i)
-            report(ndone + len(failed))
+    try:
         while queue and len(pending) < max_inflight:
             submit(queue.pop())
+        ndone = 0
+        for fut in ac:
+            i, _ = pending.pop(fut.key)
+            try:
+                result, err = fut.result()
+            except Exception:                               # noqa: BLE001 - e.g. a worker that died
+                result, err = None, traceback.format_exc()
+            fut.release()
+            if err is None:
+                if consume is not None:
+                    consume(i, result)
+                else:
+                    results[i] = result
+                ndone += 1
+                report(ndone + len(failed))
+            elif attempts[i] < retries:
+                attempts[i] += 1
+                logger.warning(f"{label} {i} failed, submitting it again:\n{err}")
+                submit(i)
+            else:
+                logger.warning(f"{label} {i} failed for good:\n{err}")
+                failed.append(i)
+                report(ndone + len(failed))
+            while queue and len(pending) < max_inflight:
+                submit(queue.pop())
+    finally:
+        for _, fut in pending.values():
+            try:
+                fut.cancel()
+                fut.release()
+            except Exception:                               # noqa: BLE001
+                pass
+        if static_future is not None:
+            try:
+                static_future.release()
+            except Exception:                               # noqa: BLE001
+                pass
     return results, failed

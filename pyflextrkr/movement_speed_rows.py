@@ -130,7 +130,7 @@ def movement_speed_rows(
 
     # Filter and interpolate high movement speeds, track by track (only the tracks that have any movement value)
     times = np.arange(int(duration.max()) if ntracks else 0)
-    measured = np.unique(tables.entries["track"][np.isfinite(movement["movement_speed"])])
+    measured = np.unique(tables.entries["track"][~np.isnan(movement["movement_speed"])])
     for itrack in measured:
         sl = slice(offsets[itrack], offsets[itrack + 1])
         if not filter_track_movement(*(movement[name][sl] for name in ("movement_distance", "movement_speed", "movement_theta",

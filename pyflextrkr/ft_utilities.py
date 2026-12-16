@@ -1,5 +1,5 @@
 import numpy as np
-import os, fnmatch, sys, glob
+import os, fnmatch, sys, glob, socket, uuid
 import datetime, calendar, time, cftime
 from pytz import utc
 import yaml
@@ -459,11 +459,17 @@ def match_pairs_to_windows(basetime, window_start, window_end, closed="right"):
     sorted_basetime = pair_basetime[order]
     window_start = np.asarray(window_start, dtype=float)
     window_end = np.asarray(window_end, dtype=float)
+    if closed not in ("right", "left"):
+        raise ValueError(f"closed must be 'right' or 'left', not {closed!r}")
     side = "right" if closed == "right" else "left"
     first = np.searchsorted(sorted_basetime, window_start, side=side)
     last = np.searchsorted(sorted_basetime, window_end, side=side)
     pairs = []
+    empty_idx = np.zeros(0, dtype=np.int64)
     for iwin in range(len(window_start)):
+        if not (np.isfinite(window_start[iwin]) and np.isfinite(window_end[iwin])):
+            pairs.append((empty_idx, empty_idx))
+            continue
         idx = np.sort(order[first[iwin]:max(last[iwin], first[iwin])])
         pairs.append((valid_track[idx], valid_time[idx]))
     return pairs
@@ -623,11 +629,15 @@ def elapsed_seconds(t_new, t_ref, calendar="standard"):
     if calendar != "noleap":
         raise ValueError(f"calendar must be 'standard' or 'noleap', not {calendar!r}")
     seconds = new - ref
-    if seconds.size == 0 or not np.all(np.isfinite(seconds)):
+    finite = np.isfinite(seconds)
+    if seconds.size == 0 or not np.any(finite):
         return seconds
-    # The years the two times (all of them, for arrays) fall in
-    first_year = pd.to_datetime(float(min(new.min(), ref.min())), unit="s").year
-    last_year = pd.to_datetime(float(max(new.max(), ref.max())), unit="s").year
+    # The years the two times (finite entries only) fall in; datetime avoids pandas' 1678-2262 ns range limit
+    new_b, ref_b = np.broadcast_arrays(new, ref)
+    t_min = float(min(new_b[finite].min(), ref_b[finite].min()))
+    t_max = float(max(new_b[finite].max(), ref_b[finite].max()))
+    first_year = datetime.datetime.fromtimestamp(t_min, tz=utc).year
+    last_year = datetime.datetime.fromtimestamp(t_max, tz=utc).year
     for year in range(first_year, last_year + 1):
         # A leap year: remove the part of its 29 February that lies between the two times
         if (year % 4 == 0 and year % 100 != 0) or year % 400 == 0:
@@ -977,7 +987,7 @@ def resolve_sparse_max_trackduration(
     logger.critical(f"Increase 'duration_range' in the config file, or set "
                     f"'duration_range_auto_update: True' to allow automatic expansion.")
     logger.critical(f"Tracking will now exit.")
-    sys.exit()
+    sys.exit(1)
 
 
 def load_sparse_trackstats(
@@ -1281,7 +1291,7 @@ def save_grid_area(grid_area, lat2d, lon2d, filepath):
             ),
             "latitude": (
                 ["lat", "lon"],
-                lat2d.astype(np.float32),
+                np.asarray(lat2d, dtype=np.float64),
                 {
                     "long_name": "Latitude",
                     "units": "degrees_north",
@@ -1289,7 +1299,7 @@ def save_grid_area(grid_area, lat2d, lon2d, filepath):
             ),
             "longitude": (
                 ["lat", "lon"],
-                lon2d.astype(np.float32),
+                np.asarray(lon2d, dtype=np.float64),
                 {
                     "long_name": "Longitude",
                     "units": "degrees_east",
@@ -1308,12 +1318,21 @@ def save_grid_area(grid_area, lat2d, lon2d, filepath):
     # Set encoding/compression for all variables
     comp = dict(zlib=True)
     encoding = {var: comp for var in ds.data_vars}
-    os.makedirs(os.path.dirname(filepath), exist_ok=True)
-    # Write a file of this process and move it into place in one step: jobs that start at the same time (one job per month) may all
-    # find no file and all write it, and a reader must never see a half-written file (os.replace is atomic on one file system)
-    tmp_path = f"{filepath}.tmp{os.getpid()}"
-    ds.to_netcdf(path=tmp_path, mode="w", format="NETCDF4", encoding=encoding)
-    os.replace(tmp_path, filepath)
+    parent = os.path.dirname(filepath)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    # Write a unique temp file for this process/node and move it into place atomically (os.replace)
+    tmp_path = f"{filepath}.tmp.{socket.gethostname()}.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    try:
+        ds.to_netcdf(path=tmp_path, mode="w", format="NETCDF4", encoding=encoding)
+        os.replace(tmp_path, filepath)
+    except Exception:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        raise
     logger.info(f"Grid area file saved: {filepath}")
     return filepath
 
@@ -1379,7 +1398,8 @@ def compute_grid_step_vectors(lat2d, lon2d):
             has no grid step, its two components are NaN.
     """
     R_earth = 6371.0  # Earth radius in km (the one of compute_grid_area)
-    lat, lon = np.deg2rad(lat2d), np.deg2rad(lon2d)
+    lat = np.deg2rad(np.asarray(lat2d, dtype=np.float64))
+    lon = np.deg2rad(np.asarray(lon2d, dtype=np.float64))
     sin_lat, cos_lat, sin_lon, cos_lon = np.sin(lat), np.cos(lat), np.sin(lon), np.cos(lon)
 
     # Position of every pixel as a unit vector from the center of the Earth
@@ -1563,7 +1583,9 @@ def local_min_npix(label_map, pixel_area, min_area, rounding="ceil"):
         min_npix = np.trunc(ratio)
     else:
         raise ValueError(f"rounding must be 'ceil' or 'floor', got {rounding!r}")
-    min_npix = np.nan_to_num(min_npix, nan=0.0).astype(np.int64)
+    max_int = np.iinfo(np.int64).max
+    min_npix = np.nan_to_num(min_npix, nan=0.0, posinf=float(max_int), neginf=0.0)
+    min_npix = np.clip(min_npix, 0.0, float(max_int)).astype(np.int64)
     min_npix[0] = 0
     return min_npix, npix
 

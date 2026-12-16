@@ -181,15 +181,15 @@ def stitch_arrays(periods, restart="warn"):
         elif first_time == last_time or first_time < last_time:
             raise ValueError(f"periods {index - 1} and {index} overlap ({periods[index - 1]['path']}, {p['path']}): they must "
                              f"share exactly one cloudid file or none")
-        elif float(elapsed_seconds(first_time, last_time, calendar)) < timegap:
+        elif (dt_sec := float(elapsed_seconds(first_time, last_time, calendar))) < timegap:
             if restart == "error":
-                raise ValueError(f"periods {index - 1} and {index} are {(first_time - last_time) / 60.0:.1f} min apart and share no cloudid file, "
+                raise ValueError(f"periods {index - 1} and {index} are {dt_sec / 60.0:.1f} min apart and share no cloudid file, "
                                  f"so no pair links them ({periods[index - 1]['path']}, {p['path']}). Periods that follow each other have to "
                                  f"share the cloudid file of one instant: the period that ends there must include the time of that cloudid file "
                                  f"(when it is not the time in the name of the input file, later by the difference)")
             kind = "restart"
             n_breaks += 1
-            logger.warning(f"Periods {index - 1} and {index} are {(first_time - last_time) / 60.0:.1f} min apart but no pair "
+            logger.warning(f"Periods {index - 1} and {index} are {dt_sec / 60.0:.1f} min apart but no pair "
                            f"links them (make_bridge_pairs.py makes it): the tracks restart at the boundary.")
         else:
             kind = "gap"
@@ -245,7 +245,8 @@ def stitch_arrays(periods, restart="warn"):
     return result
 
 
-def stitch_tracknumbers(paths, outfile, tracking_dirs=None, featuresize_varname="npix_feature", restart="warn"):
+def stitch_tracknumbers(paths, outfile, tracking_dirs=None, featuresize_varname="npix_feature", restart="warn",
+                        feature_varname="feature_number"):
     """
     Stitch the tracknumbers files of consecutive periods into one file with global track numbers.
 
@@ -261,6 +262,8 @@ def stitch_tracknumbers(paths, outfile, tracking_dirs=None, featuresize_varname=
             Variable with the feature sizes in the cloudid files.
         restart: string (default: 'warn')
             'warn' or 'error': what to do when two periods that are closer than timegap share no file (see stitch_arrays).
+        feature_varname: string (default: 'feature_number')
+            Variable with the feature numbers in the cloudid files.
 
     Returns:
         outfile: string
@@ -268,9 +271,13 @@ def stitch_tracknumbers(paths, outfile, tracking_dirs=None, featuresize_varname=
     """
     periods = [read_period(p) for p in paths]
     if tracking_dirs is not None:
+        if len(tracking_dirs) != len(periods):
+            raise ValueError(f"tracking_dirs has {len(tracking_dirs)} entries for {len(periods)} periods")
         for i in range(1, len(periods)):
-            if periods[i]["basetimes"][0] == periods[i - 1]["basetimes"][-1]:
-                _check_seam_file(periods[i - 1], tracking_dirs[i - 1], periods[i], tracking_dirs[i], featuresize_varname)
+            if periods[i]["basetimes"][0] == periods[i - 1]["basetimes"][-1] and \
+                    periods[i]["cloudid"][0].tobytes() == periods[i - 1]["cloudid"][-1].tobytes():
+                _check_seam_file(periods[i - 1], tracking_dirs[i - 1], periods[i], tracking_dirs[i],
+                                 featuresize_varname, feature_varname=feature_varname)
     result = stitch_arrays(periods, restart)
     first, last = periods[0]["attrs"], periods[-1]["attrs"]
     if os.path.isfile(outfile):
@@ -283,7 +290,7 @@ def stitch_tracknumbers(paths, outfile, tracking_dirs=None, featuresize_varname=
     return outfile
 
 
-def _check_seam_file(period_a, dir_a, period_b, dir_b, featuresize_varname):
+def _check_seam_file(period_a, dir_a, period_b, dir_b, featuresize_varname, feature_varname="feature_number"):
     """
     The seam cloudid file is made by both periods; it must be identical.
 
@@ -294,13 +301,15 @@ def _check_seam_file(period_a, dir_a, period_b, dir_b, featuresize_varname):
             Folders with the cloudid files of the two periods.
         featuresize_varname: string
             Variable with the feature sizes.
+        feature_varname: string (default: 'feature_number')
+            Variable with the feature numbers.
 
     Raises:
         ValueError: if the feature sizes or feature numbers differ.
     """
     name = period_b["cloudid"][0].tobytes().decode().strip("\x00 ")
     with netCDF4.Dataset(os.path.join(dir_a, name)) as a, netCDF4.Dataset(os.path.join(dir_b, name)) as b:
-        for var in (featuresize_varname, "feature_number"):
+        for var in (featuresize_varname, feature_varname):
             if var in a.variables and var in b.variables:
                 if not np.array_equal(np.asarray(a[var][:]), np.asarray(b[var][:])):
                     raise ValueError(f"the seam file {name} differs between {dir_a} and {dir_b} in {var}")

@@ -216,7 +216,7 @@ def match_tbpf_tracks(config):
     # Periodic boundary: move every PF position by whole periods to the side of the mean position of its cloud (meanlon, meanlat:
     # continuous along the track, trackstats_driver), one value at a time (the same as matchtbpf_rows)
     for coord, period in periods.items():
-        names = [v for v in var_names if f"_{coord}" in v and pf_dict[v].ndim == 3]
+        names = [v for v in var_names if (f"_{coord}" in v or f"core{coord}" in v) and pf_dict[v].ndim == 3]
         logger.info(f"Moving to the side of mean{coord} (period {period:.4f}): {names}")
         reference = ir_meanpos[coord]
         offsets = np.arange(numtracks + 1) * maxtracklength

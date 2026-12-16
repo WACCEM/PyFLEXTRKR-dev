@@ -140,7 +140,7 @@ def idcells_reflectivity(
         # data), None otherwise (dx * dy)
         steiner_pixel_area = None
         if config.get("area_method", "fixed") == "latlon":
-            _pa = get_pixel_area(config)
+            _pa = get_pixel_area(config, latitude=comp_dict['grid_lat'].data, longitude=comp_dict['grid_lon'].data)
             if np.ndim(_pa) == 2 and np.shape(_pa) == np.shape(refl):
                 steiner_pixel_area = _pa
 
@@ -418,13 +418,12 @@ def get_composite_reflectivity_generic(input_filename, config):
     round_time_to_second = config.get('round_time_to_second', False)  # Flag to round time coordinate to nearest second
     
     # Read input file
-    if isinstance(input_filename, xr.Dataset) and input_format != 'zarr':
+    is_healpix_zarr = (input_format == 'zarr') and not (
+        isinstance(input_filename, xr.Dataset) and config.get('combine_files', False) and config.get('latlon_filename', None) is None
+    )
+    if isinstance(input_filename, xr.Dataset) and not is_healpix_zarr:
         # Already-open Cartesian Dataset (e.g., a single-time slice handed in
-        # by idfeature_driver's combine_files batching path for
-        # feature_type='radar_feature'). Use it directly, bypassing the
-        # open_dataset/HEALPix-remap logic below, which still applies only to
-        # a filename string (netcdf) or a HEALPix Dataset passed with
-        # input_format='zarr' (unchanged existing behavior).
+        # by idfeature_driver's combine_files batching path for NetCDF or Cartesian Zarr).
         ds = input_filename
     elif input_format == 'netcdf':
         ds = xr.open_dataset(input_filename)
@@ -432,14 +431,14 @@ def get_composite_reflectivity_generic(input_filename, config):
         ds_hp = input_filename
     else:
         logger.error(f'Unknown input_format: {input_format}')
-        sys.exit()
+        sys.exit(1)
 
     # Handle HEALPix format: remap to regular grid before proceeding
-    if input_format == 'zarr':
+    if is_healpix_zarr:
         latlon_filename = config.get('latlon_filename', None)
         if latlon_filename is None:
             logger.error("For HEALPix zarr input, 'latlon_filename' must be specified in config")
-            sys.exit()
+            sys.exit(1)
         # Remap HEALPix to lat/lon grid
         ds = remap_healpix_to_latlon_grid(
             ds_hp,

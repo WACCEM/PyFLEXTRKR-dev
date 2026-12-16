@@ -171,7 +171,7 @@ def idfeature_driver(config):
         if nfiles == 0:
             logger.critical("ERROR: No files found in clouddata_path within the specified time range.")
             logger.critical("Tracking will now exit.")
-            sys.exit()
+            sys.exit(1)
         logger.info(f"Total number of files to process: {nfiles}")
 
         # Pre-compute grid area file if area_method is 'latlon'
@@ -243,7 +243,7 @@ def _open_combined_dataset(config):
         if nfiles == 0:
             logger.critical("ERROR: No files found in clouddata_path within the specified time range.")
             logger.critical("Tracking will now exit.")
-            sys.exit()
+            sys.exit(1)
         logger.info(f"Combining {nfiles} files lazily for batched time-frame processing.")
 
         ds = xr.open_mfdataset(
@@ -264,13 +264,19 @@ def _open_combined_dataset(config):
         if len(in_files) == 0:
             logger.critical(f"ERROR: No zarr store found matching {clouddata_path}{databasename}*.zarr")
             logger.critical("Tracking will now exit.")
-            sys.exit()
+            sys.exit(1)
         ds = xr.open_zarr(in_files[0], consolidated=config.get("zarr_consolidated", None))
+        # Subset to configured [startdate, enddate] time range (matching the non-combined zarr branch)
+        if config.get("startdate") is not None and config.get("enddate") is not None and time_dimname in ds.coords:
+            cal = ds[time_dimname].dt.calendar
+            start_dt = convert_to_cftime(pd.to_datetime(config["startdate"], format="%Y%m%d.%H%M"), cal)
+            end_dt = convert_to_cftime(pd.to_datetime(config["enddate"], format="%Y%m%d.%H%M"), cal)
+            ds = ds.sel({time_dimname: slice(start_dt, end_dt)})
         return ds, []
     else:
         logger.critical(f"ERROR: Unsupported input_format for combine_files: {input_format}")
         logger.critical("Tracking will now exit.")
-        sys.exit()
+        sys.exit(1)
 
 
 def _get_dask_batch_size(config):
@@ -322,31 +328,42 @@ def _run_idfeature_combined(id_feature, config):
     time_dimname = config.get("time_dimname", "time")
 
     ds, files = _open_combined_dataset(config)
-    ntimes = ds.sizes[time_dimname]
-    logger.info(f"Total number of time steps to process: {ntimes}")
+    try:
+        ntimes = ds.sizes[time_dimname]
+        logger.info(f"Total number of time steps to process: {ntimes}")
 
-    # Pre-compute grid area file if area_method is 'latlon'
-    first_file = files[0] if len(files) > 0 else None
-    precompute_grid_area(config, first_file=first_file)
+        # Pre-compute grid area file if area_method is 'latlon'
+        first_file = files[0] if len(files) > 0 else None
+        precompute_grid_area(config, first_file=first_file)
 
-    if run_parallel == 0:
-        for itime in range(ntimes):
-            id_feature(ds.isel({time_dimname: [itime]}), config)
-    elif run_parallel >= 1:
-        batch_size = _get_dask_batch_size(config)
-        nbatches = (ntimes + batch_size - 1) // batch_size
-        logger.info(f"Dask batch size: {batch_size} ({nbatches} batch(es) total).")
-        for ibatch in range(nbatches):
-            istart = ibatch * batch_size
-            iend = min(istart + batch_size, ntimes)
-            results = []
-            for itime in range(istart, iend):
-                result = dask.delayed(id_feature)(ds.isel({time_dimname: [itime]}), config)
-                results.append(result)
-            final_result = dask.compute(*results)
-            wait(final_result)
-            logger.info(f"Batch {ibatch + 1}/{nbatches} done (time steps {istart}-{iend - 1}).")
-    else:
-        sys.exit('Valid parallelization flag not provided')
+        all_results = []
+        if run_parallel == 0:
+            for itime in range(ntimes):
+                # Compute slice eagerly in serial mode so id_feature gets numpy-backed arrays (same as Dask workers)
+                all_results.append(id_feature(ds.isel({time_dimname: [itime]}).compute(), config))
+        elif run_parallel >= 1:
+            batch_size = _get_dask_batch_size(config)
+            nbatches = (ntimes + batch_size - 1) // batch_size
+            logger.info(f"Dask batch size: {batch_size} ({nbatches} batch(es) total).")
+            for ibatch in range(nbatches):
+                istart = ibatch * batch_size
+                iend = min(istart + batch_size, ntimes)
+                results = []
+                for itime in range(istart, iend):
+                    result = dask.delayed(id_feature)(ds.isel({time_dimname: [itime]}), config)
+                    results.append(result)
+                final_result = dask.compute(*results)
+                wait(final_result)
+                all_results.extend(final_result)
+                logger.info(f"Batch {ibatch + 1}/{nbatches} done (time steps {istart}-{iend - 1}).")
+        else:
+            sys.exit('Valid parallelization flag not provided')
+
+        feature_type = config.get("feature_type", "")
+        if feature_type == "radar_feature" or "tb_pf" in feature_type:
+            from pyflextrkr.step_outputs import write_idfeature_manifest
+            write_idfeature_manifest(config, ntimes, all_results)
+    finally:
+        ds.close()
     return
 

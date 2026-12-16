@@ -378,8 +378,11 @@ def movement_of_feature_fft(
             # (the track numbers are masked arrays if they have missing values: those are not pixels of the feature)
             pixel_length_per_feature[track_number] = get_feature_grid_step(lat2d, lon2d, np.ma.filled(feat_mask, False), ymin, xmin)
 
-    # Get time difference between the file pair
-    time_lag = dset2.variables['time'][0] - dset1.variables['time'][0]
+    # Get time difference between the file pair (respecting non-standard calendars such as noleap)
+    from pyflextrkr.ft_utilities import elapsed_seconds, get_calendar
+    t1 = float(dset1.variables['time'][0])
+    t2 = float(dset2.variables['time'][0])
+    time_lag = float(elapsed_seconds(t2, t1, calendar=get_calendar(config)))
     base_time = dset1.variables['time'][0].copy()
 
     dset1.close()
@@ -649,8 +652,8 @@ def pixel_movement_to_km(x_lag, y_lag, time_lag, pixel_length):
     east = x_lag * x_east + y_lag * y_east
     north = x_lag * x_north + y_lag * y_north
     mag = np.hypot(east, north)
-    # Direction of the vector, no direction without movement (theta of the grid units is NaN there)
-    theta = np.where(np.isnan(theta), np.nan, np.degrees(np.arctan2(east, north)) % 360.0)
+    # Direction of the vector, no direction without movement (theta of the grid units is NaN or mag == 0)
+    theta = np.where(np.isnan(theta) | (mag == 0), np.nan, np.degrees(np.arctan2(east, north)) % 360.0)
     # An angle just below 360 is stored as 360 in float32: northward is 0
     theta[theta.astype(np.float32) >= 360.0] = 0.0
     return mag, east, north, mag / time_lag * 1000., theta
@@ -892,6 +895,7 @@ def filter_track_movement(m_mag, m_speed, m_theta, m_x, m_y, times, max_speed_th
     speed, mag, dx, dy = interp(m_speed), interp(m_mag), interp(m_x), interp(m_y)
     # Direction of the interpolated displacement: 0 north, 90 east; none if the vector is zero
     theta = np.degrees(np.arctan2(dx, dy)) % 360.0
+    theta[theta.astype(np.float32) >= 360.0] = 0.0
     still = (dx == 0) & (dy == 0)
     m_speed[replace], m_mag[replace] = speed, mag
     m_theta[replace] = np.where(still, np.nan, theta)
