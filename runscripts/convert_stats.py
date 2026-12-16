@@ -19,6 +19,8 @@ target is an error unless --overwrite is given.
 Author: Zhe Feng | zhe.feng@pnnl.gov
 """
 import argparse
+import os
+import shutil
 import sys
 
 import numpy as np
@@ -43,7 +45,11 @@ def select_tracks(stats, select):
     name, _, values = select.partition("=")
     if not values or name not in stats.meta["vars_1d"]:
         raise SystemExit(f"--select needs NAME=V1,V2 with NAME a 1-D variable of the file: {sorted(stats.meta['vars_1d'])}")
-    return np.nonzero(np.isin(stats.tracks[name], [float(v) for v in values.split(",")]))[0]
+    try:
+        vals = [float(v) for v in values.split(",")]
+    except ValueError:
+        raise SystemExit(f"--select values must be numbers, got '{values}'")
+    return np.nonzero(np.isin(stats.tracks[name], vals))[0]
 
 
 def main(argv=None):
@@ -73,6 +79,13 @@ def main(argv=None):
     from pyflextrkr.rowstats import RowStats, dense_netcdf_name, dense_to_rows, rows_folder, write_dense_netcdf, write_rows
     if args.direction == "to-rows":
         target = args.target or (args.source[:-3] + ".rows" if args.source.endswith(".nc") else args.source + ".rows")
+        if os.path.exists(target):
+            if not args.overwrite:
+                raise SystemExit(f"{target} exists (--overwrite replaces it)")
+            if os.path.isdir(target):
+                shutil.rmtree(target)
+            else:
+                os.remove(target)
         write_rows(dense_to_rows(args.source, block_tracks=args.block_tracks), target)
         print(f"{args.source} -> {target}")
         return 0

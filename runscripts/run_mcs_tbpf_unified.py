@@ -265,7 +265,7 @@ def start_dask_client(config, argv):
         client.run(setup_logging)
         client.wait_for_workers(config["nprocesses"], timeout=60)
         logger.info(f"LocalCluster requested n_workers={config['nprocesses']}, actual connected workers="
-                    f"{len(client.scheduler_info().get('workers', {}))}")
+                    f"{len(client.scheduler_info(n_workers=-1).get('workers', {}))}")
         return client
     if run_parallel == 2:
         # Dask scheduler: the scheduler file is the second argument; the connection has a timeout
@@ -281,7 +281,7 @@ def start_dask_client(config, argv):
         except Exception as err:
             logger.error(f"Failed to connect to Dask scheduler: {err}")
             sys.exit(1)
-        logger.info(f"Connected scheduler currently has {len(client.scheduler_info().get('workers', {}))} workers")
+        logger.info(f"Connected scheduler currently has {len(client.scheduler_info(n_workers=-1).get('workers', {}))} workers")
         return client
     logger.info("Running in serial.")
     return None

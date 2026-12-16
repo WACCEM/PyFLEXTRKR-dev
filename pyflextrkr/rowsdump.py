@@ -710,7 +710,11 @@ def main(argv=None):
         return 1
     except BrokenPipeError:
         # The reader of the pipe has gone (| head): nothing more to write, also not when Python closes stdout
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(devnull, sys.stdout.fileno())
+        finally:
+            os.close(devnull)
         return 0
 
 

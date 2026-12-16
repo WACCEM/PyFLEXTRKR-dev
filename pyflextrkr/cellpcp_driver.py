@@ -33,6 +33,7 @@ Config keys (all optional but run_cellpcp)
 """
 import logging
 import os
+import shutil
 import sys
 import time
 
@@ -41,7 +42,7 @@ import xarray as xr
 
 from pyflextrkr.ft_utilities import get_pixel_area, match_pairs_to_files, subset_files_timerange
 from pyflextrkr.parallel_utils import run_bounded
-from pyflextrkr.rowstats import dense_to_rows, write_rows
+from pyflextrkr.rowstats import dense_to_rows, load_trackstats, stats_exists, write_rows
 from pyflextrkr.trackpcp_func import group_by_track, parse_stat, reduce_by_track
 from pyflextrkr.trackvar_io import NetCDFFileSource
 
@@ -67,7 +68,8 @@ def settings(config):
         "rain_thresh": float(g("cellpcp_rain_thresh", 0.1)),
         "stats": list(g("cellpcp_stats", ["mean", "max", "p95", "p99"])),
         "valid_min": float(g("cellpcp_valid_min", 0.0)),
-        "tolerance": float(g("cellpcp_time_tolerance_sec", None) or 0.5 * float(config["datatimeresolution"]) * 3600.0),
+        "tolerance": float(0.5 * float(config["datatimeresolution"]) * 3600.0
+                           if g("cellpcp_time_tolerance_sec", None) is None else g("cellpcp_time_tolerance_sec")),
         "path": g("cellpcp_data_path", None) or config["clouddata_path"],
         "filebase": g("cellpcp_data_filebase", None) or config["databasename"],
         "time_format": g("cellpcp_data_time_format", None) or config["time_format"],
@@ -207,13 +209,14 @@ def cellpcp_driver(config):
     logger = logging.getLogger(__name__)
     t0 = time.time()
     S = settings(config)
-    stats_file = f"{config['stats_outpath']}trackstats_{config['startdate']}_{config['enddate']}.nc"
-    if not os.path.isfile(stats_file):
-        logger.critical(f"{stats_file} not found (cellpcp needs trackstats_dense_netcdf: 1). Tracking will now exit.")
+    trackstats_filebase = config.get("trackstats_filebase", "trackstats_")
+    stats_file = f"{config['stats_outpath']}{trackstats_filebase}{config['startdate']}_{config['enddate']}.nc"
+    if not stats_exists(stats_file):
+        logger.critical(f"{stats_file} (or .rows folder) not found (cellpcp needs trackstats_dense_netcdf: 1 or stats_format: rows). Tracking will now exit.")
         sys.exit(1)
 
-    # Tracks, pixel files and rain records of the period
-    ds = xr.open_dataset(stats_file, mask_and_scale=False, decode_times=False).load()
+    # Tracks, pixel files and rain records of the period (accepts dense .nc or .rows folder)
+    ds = load_trackstats(stats_file, mask_and_scale=False, decode_times=False).load()
     ds.close()
     tdim, timedim = config.get("tracks_dimname", "tracks"), config.get("times_dimname", "times")
     ntracks, ntimes = ds.sizes[tdim], ds.sizes[timedim]
@@ -272,6 +275,8 @@ def cellpcp_driver(config):
     ds.attrs["cellpcp_n_times_without_rain"] = len(no_rain) + len(failed)
 
     folder = output_folder(config)
+    if os.path.isdir(folder):
+        shutil.rmtree(folder)
     write_rows(dense_to_rows(ds, tracks_dim=tdim, times_dim=timedim), folder)
     n_entries = int(np.isfinite(ds["base_time"].values.astype(float)).sum())
     n_rain = int(np.isfinite(arrays["rain_volume"]).sum())

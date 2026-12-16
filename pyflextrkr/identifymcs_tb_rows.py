@@ -163,6 +163,10 @@ def attach_tb_fragments_flat(fragments, roots, kind, basetime, cloudnumber, ccs_
         n_unmatched += int((~found).sum())
         # Loop over the time points of this fragment that are also times of the MCS
         for j in np.flatnonzero(found):
+            cn = cloudnumber[a + has_time[j]]
+            if not cn > 0:
+                n_unmatched += 1
+                continue
             tt = int(root_time[j])
             new_idx = int(new_index_of[r])
             slot = slots_used.get((kind, new_idx, tt), 0)
@@ -175,7 +179,7 @@ def attach_tb_fragments_flat(fragments, roots, kind, basetime, cloudnumber, ccs_
             rows["track"].append(new_idx)
             rows["k"].append(tt)
             rows["slot"].append(slot)
-            rows["cloudnumber"].append(cloudnumber[a + has_time[j]])
+            rows["cloudnumber"].append(cn)
             rows["ccs_area"].append(ccs_area[a + has_time[j]])
     dtypes = {"track": np.int32, "k": np.int32, "slot": np.int16, "cloudnumber": cloudnumber.dtype, "ccs_area": ccs_area.dtype}
     columns = {c: np.array(rows[c], dtype=dtypes[c]) for c in rows}
@@ -225,6 +229,9 @@ def identifymcs_tb_rows(config):
     width = dense_width(longest, max_trackduration, round_base)
     ntracks_all = ds_1d.sizes[tracks_dimname]
     logger.info(f"Number of tracks to process: {ntracks_all}")
+    if ntracks_all == 0:
+        logger.warning("No tracks found in trackstats file.")
+        return statistics_outfolder
     track_duration = ds_1d["track_duration"].values
     track_lifetime_hr = np.multiply(track_duration, time_resolution)
     basetime, cloudnumber = flat["base_time"], flat["cloudnumber"]

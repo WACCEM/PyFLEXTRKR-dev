@@ -271,12 +271,13 @@ class StepTimer:
         self._iso0 = _utc_now()
         if psutil is not None:
             self._counters0 = _tree_counters()
-        if self.profile_dir is not None and psutil is not None:
+        if self.profile_dir is not None:
             try:
                 os.makedirs(self.profile_dir, exist_ok=True)
-                self._sampler = _TreeSampler(self.step, self.interval,
-                                             os.path.join(self.profile_dir, "memory_timeline.csv"))
-                self._sampler.start()
+                if psutil is not None:
+                    self._sampler = _TreeSampler(self.step, self.interval,
+                                                 os.path.join(self.profile_dir, "memory_timeline.csv"))
+                    self._sampler.start()
                 if self.step in self.cprofile_steps:
                     self._cprofile = cProfile.Profile()
                     self._cprofile.enable()

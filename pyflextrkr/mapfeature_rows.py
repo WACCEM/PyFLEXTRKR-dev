@@ -20,7 +20,7 @@ import numpy as np
 from pyflextrkr.ft_utilities import match_pairs_to_files, subset_files_timerange
 from pyflextrkr.mapfeature_func import map_feature
 from pyflextrkr.regionprops_rows import fragment_slots
-from pyflextrkr.rowstats import FRAGMENT_KINDS, read_tables
+from pyflextrkr.rowstats import FRAGMENT_KINDS, RowStats, _fill_value, read_tables
 
 
 def mapfeature_driver_rows(
@@ -63,8 +63,28 @@ def mapfeature_driver_rows(
     fillval = config.get("fillval", -9999)
 
     #########################################################################################
-    # Read track stats
-    tables = read_tables(f"{stats_path}{trackstats_filebase}{startdate}_{enddate}.rows")
+    # Read track stats (only the columns mapfeature needs, not the full entries/tracks tables)
+    folder = f"{stats_path}{trackstats_filebase}{startdate}_{enddate}.rows"
+    mapfeature_class_varname = config.get("mapfeature_class_varname", None)
+    mapfeature_track_class_varname = config.get("mapfeature_track_class_varname", None)
+    mapfeature_mcs_number_varname = config.get("mapfeature_mcs_number_varname", None)
+    if os.path.isdir(folder):
+        # Peek at meta.json via RowStats.open with only the requested track variables
+        needed_track_vars = [v for v in (mapfeature_track_class_varname, mapfeature_mcs_number_varname) if v is not None]
+        try:
+            rs = RowStats.open(folder, track_variables=needed_track_vars)
+        except ValueError:
+            rs = RowStats.open(folder)
+        meta = rs.meta
+        needed_entry_vars = ["base_time", "cloudnumber", "track_status"]
+        if mapfeature_class_varname is not None and mapfeature_class_varname in meta["vars_2d"]:
+            needed_entry_vars.append(mapfeature_class_varname)
+        if {"merge_tracknumbers", "split_tracknumbers"}.issubset(meta["vars_2d"]):
+            needed_entry_vars.extend(["merge_tracknumbers", "split_tracknumbers"])
+        need_frags = {"merge_cloudnumber", "split_cloudnumber"}.issubset(meta["vars_3d"])
+        tables = rs.tables(variables=needed_entry_vars, index_columns=True, fragments=need_frags)
+    else:
+        tables = read_tables(folder)
     meta, entries, fragments = tables.meta, tables.entries, tables.fragments
     offsets = tables.offsets
     stats_basetime = entries["base_time"]
@@ -74,30 +94,27 @@ def mapfeature_driver_rows(
     track_of = entries["track"]
 
     # Optional per-cloud feature classification, painted into the pixel files as its own map when present
-    mapfeature_class_varname = config.get("mapfeature_class_varname", None)
     stats_featureclass = None
     if mapfeature_class_varname is not None and mapfeature_class_varname in meta["vars_2d"]:
         stats_featureclass = entries[mapfeature_class_varname]
 
     # Optional track class (the same value at every time of a track), painted as its own map: a track-table variable
     # (track_class), broadcast to the entries of the track
-    mapfeature_track_class_varname = config.get("mapfeature_track_class_varname", None)
     stats_trackclass = None
     if mapfeature_track_class_varname is not None:
         if mapfeature_track_class_varname not in tables.tracks:
             logger.critical(f"mapfeature_track_class_varname '{mapfeature_track_class_varname}' is not a track variable of the statistics "
                             f"file. Tracking will now exit.")
-            sys.exit()
+            sys.exit(1)
         stats_trackclass = np.asarray(tables.tracks[mapfeature_track_class_varname])[track_of]
 
     # Optional MCS number (the same value at every time of a track, 0 = not an MCS), painted as a map on the mask of the MCS tracks
-    mapfeature_mcs_number_varname = config.get("mapfeature_mcs_number_varname", None)
     stats_mcsnumber = None
     if mapfeature_mcs_number_varname is not None:
         if mapfeature_mcs_number_varname not in tables.tracks:
             logger.critical(f"mapfeature_mcs_number_varname '{mapfeature_mcs_number_varname}' is not a track variable of the statistics "
                             f"file. Tracking will now exit.")
-            sys.exit()
+            sys.exit(1)
         stats_mcsnumber = np.nan_to_num(np.asarray(tables.tracks[mapfeature_mcs_number_varname]), nan=0).astype(int)[track_of]
 
     # Merge / split track numbers (general ones are stored as [tracks, times] variables), else the fill value
@@ -108,11 +125,11 @@ def mapfeature_driver_rows(
         stats_splittracknumber = np.full(len(track_of), fillval, dtype=int)
 
     # Merge / split cloud numbers of the entries, from the fragments table
-    nslots = meta["dims"][meta["slots_dim"]] if meta["vars_3d"] else int(config["nmaxlinks"])
+    nslots = meta["dims"][meta["slots_dim"]] if meta["vars_3d"] else int(config.get("nmaxlinks", 0))
     by_kind = {}
     if {"merge_cloudnumber", "split_cloudnumber"}.issubset(meta["vars_3d"]):
         frag_entry = offsets[fragments["track"]] + fragments["k"]
-        slot_fill = meta["fill"]["merge_cloudnumber"]
+        slot_fill = _fill_value(meta, "merge_cloudnumber")
         for code, kind in enumerate(FRAGMENT_KINDS):
             use = fragments["kind"] == code
             by_kind[kind] = (frag_entry[use], fragments["slot"][use], fragments["cloudnumber"][use])

@@ -26,7 +26,11 @@ def _epoch_seconds(values):
     """Time values (numpy datetime64, cftime, or numbers that are already Epoch seconds) as float Epoch seconds."""
     values = np.asarray(values)
     if np.issubdtype(values.dtype, np.datetime64):
-        return values.astype("datetime64[ns]").astype(np.int64) / 1e9
+        nat = np.isnat(values)
+        out = values.astype("datetime64[ns]").astype(np.int64) / 1e9
+        if np.any(nat):
+            out = np.where(nat, np.nan, out)
+        return out
     if values.dtype == object:                              # cftime
         import cftime
         return np.array([(cftime.date2num(v, "seconds since 1970-01-01 00:00:00", calendar="standard")) for v in values],
@@ -138,6 +142,7 @@ class ZarrSource:
         self._index = order
         self.times = t[order]
         self.nrecords = order.size
+        self._time_dimname = ds[time_varname].dims[0] if ds[time_varname].dims else time_varname
         self._grid_shape = ds[varname].shape[-2:]
         ds.close()
 
@@ -150,7 +155,7 @@ class ZarrSource:
 
     def read(self, i):
         ds = _open_zarr_cached(self.path)
-        values = np.asarray(ds[self.varname].isel({self.time_varname: int(self._index[i])}).values, dtype=np.float32)
+        values = np.asarray(ds[self.varname].isel({self._time_dimname: int(self._index[i])}).values, dtype=np.float32)
         if self.scale != 1.0 or self.offset != 0.0:
             values = values * np.float32(self.scale) + np.float32(self.offset)
         return values.squeeze()

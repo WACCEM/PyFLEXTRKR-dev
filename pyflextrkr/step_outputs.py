@@ -395,7 +395,7 @@ def _check_speed(config, strict):
     with ds:
         if "movement_speed" not in ds.variables:
             return False, "movement_speed is not in the file"
-        n_finite = int(np.isfinite(np.asarray(ds["movement_speed"][:], dtype=float)).sum())
+        n_finite = int(np.isfinite(np.ma.filled(ds["movement_speed"][:], np.nan).astype(float)).sum())
     return n_finite > 0, f"{n_finite} finite speeds"
 
 
@@ -538,8 +538,16 @@ def _check_dense_netcdf(config, strict):
         if missing:
             return False, f"variables {missing} are missing"
     # A dense file that is older than the row tables was made before the last step that changed them
-    if strict and os.path.getmtime(path) < os.path.getmtime(os.path.join(source_folder(config), "entries.parquet")):
-        return False, f"{os.path.basename(path)} is older than the row tables"
+    if strict:
+        src = source_folder(config)
+        try:
+            src_mtimes = [os.path.getmtime(os.path.join(src, name))
+                          for name in ("meta.json", "tracks.parquet", "entries.parquet")
+                          if os.path.isfile(os.path.join(src, name))]
+            if not src_mtimes or os.path.getmtime(path) < max(src_mtimes):
+                return False, f"{os.path.basename(path)} is older than the row tables"
+        except OSError as err:
+            return False, f"cannot stat row tables: {err}"
     return True, f"{ntracks} tracks x {width} times"
 
 
@@ -560,6 +568,7 @@ def _check_unchecked(config, strict):
     return (not strict), "its outputs are not checked"
 
 
+CHECKS["dense_netcdf"] = _check_dense_netcdf
 CHECKS_TBPF = {"identifymcs": _check_identifymcs_tb, "matchpf": _check_matchpf, "robustmcs": _check_robustmcs, "rainmap": _check_rainmap,
                "dense_netcdf": _check_dense_netcdf, "remap": _check_remap, "preprocess": _check_unchecked, "remap_healpix": _check_unchecked,
                "regrid_mask": _check_unchecked}
@@ -631,6 +640,13 @@ def run_step(step, config, state, func, client=None, **kwargs):
     logger = logging.getLogger(__name__)
     if not config.get(f"run_{step}", False):
         return None
+    if step in STEPS_AFTER_TRACKSTATS and "empty" not in state and not config.get("run_trackstats", False):
+        # Split-job workflows may start after trackstats: detect an empty trackstats file from the earlier job
+        if {"trackstats_sparse_filebase", "stats_outpath", "startdate", "enddate"} <= set(config):
+            is_empty = trackstats_ntracks(config) == 0 and period_has_no_features(config)
+            if is_empty:
+                logger.warning(f"{EMPTY_NOTE}: the steps after trackstats are skipped")
+            state["empty"] = is_empty
     if state.get("empty") and step in STEPS_AFTER_TRACKSTATS:
         logger.warning(f"Step {step} skipped: {EMPTY_NOTE}")
         return None

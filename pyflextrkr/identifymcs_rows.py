@@ -240,11 +240,13 @@ def identifymcs_radar_rows(config):
     logger.info(f"Number of tracks to process: {ntracks_all}")
     if ntracks_all == 0:
         logger.warning("No tracks found in trackstats file.")
+        if mcs_dbz45_area_varname not in flat:
+            return statistics_outfolder
     if mcs_dbz45_area_varname not in flat:
         logger.critical(f"ERROR: mcs_dbz45_area_varname '{mcs_dbz45_area_varname}' not found in trackstats file. "
                         f"Available: {list(flat.keys())}")
         logger.critical("Tracking will now exit.")
-        sys.exit()
+        sys.exit(1)
 
     track_duration = ds_1d["track_duration"].values
     end_merge_tracknumber = ds_1d["end_merge_tracknumber"].values.astype(float)

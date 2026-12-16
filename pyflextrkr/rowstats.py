@@ -184,7 +184,8 @@ def dense_to_rows(source, tracks_dim="tracks", times_dim="times", slots_dim="mer
     Returns:
         tables: RowTables
     """
-    ds = xr.open_dataset(source, mask_and_scale=False, decode_times=False) if isinstance(source, str) else source
+    is_path = isinstance(source, (str, os.PathLike))
+    ds = xr.open_dataset(os.fspath(source), mask_and_scale=False, decode_times=False) if is_path else source
     ntracks, ntimes = ds.sizes[tracks_dim], ds.sizes[times_dim]
     nslots = ds.sizes.get(slots_dim, 0)
 
@@ -204,7 +205,7 @@ def dense_to_rows(source, tracks_dim="tracks", times_dim="times", slots_dim="mer
             # [tracks, times, n] with a third dimension that is not the fragment slots (the PF statistics, n = nmaxpf)
             names_entry3d.append(name)
         elif tracks_dim not in dims:
-            coords_small[name] = {"dims": list(dims), "values": var.values.tolist()}
+            coords_small[name] = {"dims": list(dims), "values": var.values.tolist(), "dtype": str(var.dtype)}
         else:
             raise ValueError(f"variable {name} with dimensions {dims} cannot be stored as rows")
     for name in names_3d:
@@ -216,7 +217,7 @@ def dense_to_rows(source, tracks_dim="tracks", times_dim="times", slots_dim="mer
         raise ValueError(f"fragment variables need a <kind>_{FRAGMENT_PRESENCE_FIELD} variable")
 
     duration = ds[duration_var].values.astype(np.int64)
-    if duration.min() < 0 or duration.max() > ntimes:
+    if ntracks > 0 and (duration.min() < 0 or duration.max() > ntimes):
         raise ValueError(f"{duration_var} is outside 0..{ntimes}")
 
     # Tables are filled block by block
@@ -258,16 +259,22 @@ def dense_to_rows(source, tracks_dim="tracks", times_dim="times", slots_dim="mer
                 rows[kind_code][field] = block[present]
         parts_frag.append(rows)
 
-    # Concatenate the blocks
-    tracks = {n: np.concatenate(parts_1d[n]) for n in names_1d}
+    # Ensure fill values are recorded even when ntracks == 0 (no blocks ran)
+    for n in names_2d + names_entry3d + names_3d:
+        if n not in fill:
+            fill[n] = _fill_of(np.array([]), ds[n].attrs, ds[n].dtype)
+
+    # Concatenate the blocks (preserve dtypes when ntracks == 0)
+    tracks = {n: (np.concatenate(parts_1d[n]) if parts_1d[n] else np.empty(0, dtype=ds[n].dtype)) for n in names_1d}
     for n in names_tracks2d:
-        arr = np.concatenate(parts_t2d[n])
-        for j in range(arr.shape[1]):
+        ncol = int(ds.sizes[ds[n].dims[1]])
+        arr = np.concatenate(parts_t2d[n]) if parts_t2d[n] else np.empty((0, ncol), dtype=ds[n].dtype)
+        for j in range(ncol):
             tracks[f"{n}__{j}"] = arr[:, j]
     entries = {"track": np.repeat(np.arange(ntracks, dtype=np.int32), duration),
-               "k": (np.arange(duration.sum()) - np.repeat(np.cumsum(duration) - duration, duration)).astype(np.int32)}
+               "k": (np.arange(int(duration.sum())) - np.repeat(np.cumsum(duration) - duration, duration)).astype(np.int32)}
     for n in names_2d:
-        entries[n] = np.concatenate(parts_2d[n]) if parts_2d[n] else np.array([])
+        entries[n] = np.concatenate(parts_2d[n]) if parts_2d[n] else np.empty(0, dtype=ds[n].dtype)
     for n in names_entry3d:
         # One entries column for every element of the third dimension (a file without tracks has no block: empty columns)
         ncol = int(ds.sizes[ds[n].dims[2]])
@@ -277,9 +284,19 @@ def dense_to_rows(source, tracks_dim="tracks", times_dim="times", slots_dim="mer
     fragments = {}
     if names_3d:
         cols = ["track", "k", "kind", "slot"] + fields
-        merged = {c: np.concatenate([rows[kc][c] for rows in parts_frag for kc in sorted(rows)]) for c in cols}
-        order = np.lexsort((merged["slot"], merged["kind"], merged["k"], merged["track"]))
-        fragments = {c: v[order] for c, v in merged.items()}
+        col_dtypes = {"track": np.int32, "k": np.int32, "kind": np.int8, "slot": np.int16}
+        for field in fields:
+            for kind in FRAGMENT_KINDS:
+                if f"{kind}_{field}" in ds.variables:
+                    col_dtypes[field] = ds[f"{kind}_{field}"].dtype
+                    break
+        nonempty_rows = [rows[kc] for rows in parts_frag for kc in sorted(rows)]
+        if nonempty_rows:
+            merged = {c: np.concatenate([r[c] for r in nonempty_rows]) for c in cols}
+            order = np.lexsort((merged["slot"], merged["kind"], merged["k"], merged["track"]))
+            fragments = {c: v[order] for c, v in merged.items()}
+        else:
+            fragments = {c: np.empty(0, dtype=col_dtypes[c]) for c in cols}
 
     meta = {
         "version": 1, "tracks_dim": tracks_dim, "times_dim": times_dim, "slots_dim": slots_dim, "duration_var": duration_var,
@@ -296,7 +313,7 @@ def dense_to_rows(source, tracks_dim="tracks", times_dim="times", slots_dim="mer
     # The key exists only for files that have such variables, so the meta data of the other files is as it always was
     if names_entry3d:
         meta["vars_entry3d"] = {n: int(ds.sizes[ds[n].dims[2]]) for n in names_entry3d}
-    if isinstance(source, str):
+    if is_path:
         ds.close()
     return RowTables(tracks, entries, fragments, meta)
 
@@ -397,8 +414,8 @@ def rows_to_dense(tables, tracks=None, width=None):
     # Coordinates: the stored small ones, the times index for the chosen width
     coords = {}
     for n, c in meta["coords"].items():
-        values = np.asarray(c["values"])
-        coords[n] = (c["dims"], np.arange(width) if n == kdim and width != len(values) else values, meta["attrs"].get(n, {}))
+        values = np.asarray(c["values"], dtype=c.get("dtype"))
+        coords[n] = (c["dims"], np.arange(width, dtype=values.dtype) if n == kdim and width != len(values) else values, meta["attrs"].get(n, {}))
     ds = xr.Dataset(data_vars, coords=coords, attrs=dict(meta["global_attrs"]))
     # The tracks coordinate is stored as a column of the tracks table when the dense file has one
     if tdim in tables.tracks and tdim not in ds.coords:
@@ -438,8 +455,11 @@ def write_rows(tables, folder, compression="zstd"):
     os.makedirs(folder, exist_ok=True)
     for name in ("tracks", "entries", "fragments"):
         columns = getattr(tables, name)
+        target = os.path.join(folder, f"{name}.parquet")
         if columns:
-            pq.write_table(pa.table(columns), os.path.join(folder, f"{name}.parquet"), compression=compression)
+            pq.write_table(pa.table(columns), target, compression=compression)
+        elif os.path.isfile(target):
+            os.remove(target)
     with open(os.path.join(folder, META_FILE), "w") as f:
         json.dump(tables.meta, f)
 
@@ -481,7 +501,10 @@ class RaggedArray:
 
     def __getitem__(self, key):
         if isinstance(key, (int, np.integer)):
-            i = int(key) % len(self) if key < 0 else int(key)
+            n = len(self)
+            i = int(key) + n if key < 0 else int(key)
+            if not 0 <= i < n:
+                raise IndexError(f"track index {key} out of range for {n} tracks")
             return self.flat[self.offsets[i]:self.offsets[i + 1]]
         if isinstance(key, tuple) and len(key) == 2 and isinstance(key[0], (int, np.integer)):
             series = self[key[0]]
@@ -641,6 +664,9 @@ class RowStats:
     def __getitem__(self, name):
         if name in self.meta["vars_1d"]:
             return self.tracks[name]
+        if name in self.meta.get("vars_tracks2d", {}):
+            ncol = self.meta["vars_tracks2d"][name]
+            return np.stack([self.tracks[f"{name}__{j}"] for j in range(ncol)], axis=1)
         if name in self.meta["vars_2d"]:
             if name not in self._entries:
                 self._entries[name] = self._column("entries", name)
@@ -708,19 +734,22 @@ class RowStats:
             df: pandas.DataFrame
         """
         import pandas as pd
-        tables = self.tables(variables)
         select = None if tracks is None else np.asarray(tracks, dtype=np.int64)
         if table == "tracks":
-            df = pd.DataFrame({n: v for n, v in tables.tracks.items()})
+            df = pd.DataFrame({n: v for n, v in self.tracks.items()})
             return df if select is None else df.iloc[select]
         if table == "entries":
+            tables = self.tables(variables, fragments=False)
             columns = tables.entries
             if select is None:
                 return pd.DataFrame(columns)
             index, _ = gather_index(tables.offsets, select)
             return pd.DataFrame({n: v[index] for n, v in columns.items()})
         if table == "fragments":
-            columns = tables.fragments
+            if not self.meta["vars_3d"]:
+                return pd.DataFrame()
+            pq_table = pq.read_table(os.path.join(self.folder, "fragments.parquet"))
+            columns = {c: pq_table.column(c).to_numpy() for c in pq_table.column_names}
             keep = np.ones(len(columns["track"]), dtype=bool) if select is None else np.isin(columns["track"], select)
             return pd.DataFrame({n: v[keep] for n, v in columns.items()})
         raise ValueError(f"table must be 'tracks', 'entries' or 'fragments', not '{table}'")
@@ -1114,7 +1143,7 @@ class TableBuilder:
         """
         values = np.asarray(values)
         dims = [name] if dims is None else list(dims)
-        self.coords[name] = {"dims": dims, "values": values.tolist()}
+        self.coords[name] = {"dims": dims, "values": values.tolist(), "dtype": str(values.dtype)}
         self.extra_dims[dims[0]] = len(values)
         self._remember(name, attrs)
 
@@ -1262,6 +1291,7 @@ def load_trackstats(path, tracks=None, variables=None, width=None, mask_and_scal
     Returns:
         ds: xarray.Dataset
     """
+    path = os.fspath(path)
     folder = path if os.path.isdir(path) else None
     if folder is None and not os.path.exists(path) and path.endswith(".nc") and os.path.isdir(path[:-3] + ".rows"):
         folder = path[:-3] + ".rows"
@@ -1272,7 +1302,8 @@ def load_trackstats(path, tracks=None, variables=None, width=None, mask_and_scal
         tables = rs.tables(names, index_columns=False, fragments=fragments)
         ds = rows_to_dense(tables, tracks=tracks, width=width)
         if track_variables is not None:         # the duration column was read for the offsets and is not a result unless asked for
-            ds = ds.drop_vars([v for v in ds.data_vars if tracks_dim in ds[v].dims and times_dim not in ds[v].dims
+            rs_tdim, rs_kdim = rs.meta["tracks_dim"], rs.meta["times_dim"]
+            ds = ds.drop_vars([v for v in ds.data_vars if rs_tdim in ds[v].dims and rs_kdim not in ds[v].dims
                                and v not in track_variables])
         return xr.decode_cf(ds, mask_and_scale=mask_and_scale, decode_times=decode_times)
     ds = xr.open_dataset(path, mask_and_scale=mask_and_scale, decode_times=decode_times)
@@ -1302,6 +1333,7 @@ def stats_exists(path):
     Returns:
         exists: bool
     """
+    path = os.fspath(path).rstrip("/")
     if os.path.exists(path):
         return True
     return path.endswith(".nc") and os.path.isdir(path[:-3] + ".rows")
@@ -1321,6 +1353,7 @@ def rows_folder(path):
     Raises:
         FileNotFoundError: if neither exists.
     """
+    path = os.fspath(path).rstrip("/")
     if os.path.isdir(path):
         return path
     if path.endswith(".nc") and os.path.isdir(path[:-3] + ".rows"):
@@ -1341,7 +1374,8 @@ def dense_netcdf_name(path):
     Returns:
         name: string
     """
-    return path[:-5] + ".nc" if path.endswith(".rows") else path if path.endswith(".nc") else path.rstrip("/") + ".nc"
+    path = os.fspath(path).rstrip("/")
+    return path[:-5] + ".nc" if path.endswith(".rows") else path if path.endswith(".nc") else path + ".nc"
 
 
 def write_dense_netcdf(path, outfile=None, tracks=None, variables=None, block_tracks=None, overwrite=False):

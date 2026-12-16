@@ -172,6 +172,7 @@ def match_tbpf_tracks(config):
     # Make a variable list and get attributes from one of the returned dictionaries
     # Loop over each return results till one that is not None
     counter = 0
+    var_names = None
     while counter < nfiles:
         if final_result[counter] is not None:
             var_names = list(final_result[counter][0].keys())
@@ -180,6 +181,9 @@ def match_tbpf_tracks(config):
             var_names_2d = final_result[counter][2]
             break
         counter += 1
+    if var_names is None:
+        logger.critical("No cloudid file matched any MCS track. Tracking will now exit.")
+        sys.exit(1)
 
     # Loop over variable list to create the dictionary entry
     pf_dict = {}
