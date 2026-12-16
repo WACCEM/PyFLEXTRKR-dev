@@ -592,7 +592,7 @@ def write_radar_featureid(
     featuresize_varname = config.get("featuresize_varname", "npix_feature")
 
     def _values(da):
-        return da.data if hasattr(da, "data") else da
+        return da.data if isinstance(da, xr.DataArray) else da
 
     # Define output variables
     dim3d = ["time", "lat", "lon"]

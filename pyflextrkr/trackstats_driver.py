@@ -3,6 +3,7 @@ import xarray as xr
 from netCDF4 import chartostring
 from scipy.sparse import csr_matrix
 import os
+import shutil
 import sys
 import time
 import copy
@@ -48,6 +49,9 @@ def trackstats_driver(config):
     times_dimname = config["times_dimname"]
     remove_shorttracks = config["remove_shorttracks"]
     trackstats_dense_netcdf = config["trackstats_dense_netcdf"]
+    stats_format = config.get("stats_format", "dense")
+    if stats_format not in ("dense", "rows"):
+        raise ValueError(f"stats_format must be 'dense' or 'rows', not {stats_format!r}")
     feature_type = config.get("feature_type", None)
     fillval_f = np.nan
 
@@ -58,6 +62,7 @@ def trackstats_driver(config):
 
     # Set output filename
     trackstats_outfile = f"{stats_path}{trackstats_filebase}{startdate}_{enddate}.nc"
+    trackstats_rows_outfolder = f"{stats_path}{trackstats_filebase}{startdate}_{enddate}.rows"
     trackstats_sparse_outfile = f"{stats_path}{trackstats_sparse_filebase}{startdate}_{enddate}.nc"
 
     # Load track data
@@ -430,13 +435,20 @@ def trackstats_driver(config):
             "comments": "1: adjustment applied, 0: no adjustment",
         }
 
-    # Write dense arrays output file
+    # Write dense netCDF or row-table output file
     if trackstats_dense_netcdf == 1:
         t0_write = time.time()
-        write_trackstats_dense(config, fillval, fillval_f,
-                               max_trackduration, numtracks, out_dict, out_dict_attrs, times_dimname,
-                               times_idx_varname, tracks_dimname, tracks_idx_varname, trackstats_outfile)
-        logger.info(f"trackstats: dense file written in {(time.time() - t0_write) / 60.0:.2f} min")
+        if stats_format == "rows":
+            write_trackstats_rows(config, fillval, fillval_f,
+                                  max_trackduration, numtracks, out_dict, out_dict_attrs, row_out, col_out,
+                                  times_dimname, times_idx_varname, tracks_dimname, tracks_idx_varname,
+                                  trackstats_rows_outfolder)
+            logger.info(f"trackstats: row tables written in {(time.time() - t0_write) / 60.0:.2f} min")
+        else:
+            write_trackstats_dense(config, fillval, fillval_f,
+                                   max_trackduration, numtracks, out_dict, out_dict_attrs, times_dimname,
+                                   times_idx_varname, tracks_dimname, tracks_idx_varname, trackstats_outfile)
+            logger.info(f"trackstats: dense file written in {(time.time() - t0_write) / 60.0:.2f} min")
 
     # Write sparse arrays output file
     t0_write = time.time()
@@ -444,7 +456,7 @@ def trackstats_driver(config):
                             trackstats_sparse_outfile)
     logger.info(f"trackstats: sparse file written in {(time.time() - t0_write) / 60.0:.2f} min")
     # import pdb; pdb.set_trace()
-    return trackstats_outfile
+    return trackstats_rows_outfolder if (trackstats_dense_netcdf == 1 and stats_format == "rows") else trackstats_outfile
 
 
 def adjust_positions_for_tracks(out_dict, thresh_x,thresh_y, pbc_max_domain_fraction, feature_type):
@@ -845,4 +857,79 @@ def write_trackstats_dense(config, fillval, fillval_f,
                     unlimited_dims=tracks_dimname,
                     encoding=encoding)
     logger.info(trackstats_outfile)
+    return
+
+
+def write_trackstats_rows(config, fillval, fillval_f,
+                          max_trackduration, numtracks, out_dict, out_dict_attrs, row_out, col_out,
+                          times_dimname, times_idx_varname, tracks_dimname, tracks_idx_varname,
+                          trackstats_rows_outfolder):
+    """
+    Write track statistics directly from sparse CSR matrices to row-based Parquet tables (stats_format: rows)
+    without materializing dense [numtracks, max_trackduration] arrays.
+
+    The tables and metadata match rowstats.dense_to_rows(write_trackstats_dense(...)) exactly.
+    """
+    from pyflextrkr.rowstats import TableBuilder, write_rows
+
+    logger = logging.getLogger(__name__)
+    logger.debug("Writing trackstats row tables ... ")
+
+    # Compute pixel length statistics for metadata (identical to write_trackstats_dense)
+    _pixel_area = get_pixel_area(config)
+    if np.ndim(_pixel_area) >= 2:
+        _pixel_lengths = np.sqrt(_pixel_area.ravel())
+        pixel_length_km_stats = np.array([
+            np.nanmean(_pixel_lengths),
+            np.nanmedian(_pixel_lengths),
+            np.nanmin(_pixel_lengths),
+            np.nanmax(_pixel_lengths),
+        ])
+    else:
+        _pl = np.sqrt(float(_pixel_area))
+        pixel_length_km_stats = np.array([_pl, _pl, _pl, _pl])
+
+    gattrlist = {
+        "Title": 'Statistics of each track',
+        "Institution": 'Pacific Northwest National Laboratory',
+        "Contact": 'Zhe Feng, zhe.feng@pnnl.gov',
+        "Created_on": time.ctime(time.time()),
+        "startdate": config["startdate"],
+        "enddate": config["enddate"],
+        "timegap_hour": config["timegap"],
+        "time_resolution_hour": config["datatimeresolution"],
+        "pixel_radius_km": config["pixel_radius"],
+        "pixel_length_km_stats": pixel_length_km_stats,
+        "pixel_length_km_stats_description": "Pixel length [mean, median, min, max] in km",
+    }
+
+    duration = out_dict["track_duration"]
+    nentries = int(duration.sum())
+    bt_indptr = out_dict["base_time"].indptr
+    builder = TableBuilder(
+        duration,
+        max_trackduration,
+        tracks_dim=tracks_dimname,
+        times_dim=times_dimname,
+        global_attrs=gattrlist,
+    )
+
+    skip_keys = {tracks_idx_varname, times_idx_varname}
+    for key, value in out_dict.items():
+        if key in skip_keys:
+            continue
+        if value.ndim == 1:
+            builder.add_track_var(key, value, out_dict_attrs[key])
+        elif value.ndim == 2:
+            if value.nnz == nentries and np.array_equal(value.indptr, bt_indptr):
+                flat = value.data
+            else:
+                flat = np.asarray(value[row_out, col_out]).ravel().astype(value.dtype)
+            fill = fillval_f if np.issubdtype(flat.dtype, np.floating) else fillval
+            builder.add_entry_var(key, flat, out_dict_attrs[key], fill=fill)
+
+    if os.path.isdir(trackstats_rows_outfolder):
+        shutil.rmtree(trackstats_rows_outfolder)
+    write_rows(builder.build(), trackstats_rows_outfolder)
+    logger.info(trackstats_rows_outfolder)
     return

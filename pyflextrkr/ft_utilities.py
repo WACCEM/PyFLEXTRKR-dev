@@ -1583,9 +1583,10 @@ def local_min_npix(label_map, pixel_area, min_area, rounding="ceil"):
         min_npix = np.trunc(ratio)
     else:
         raise ValueError(f"rounding must be 'ceil' or 'floor', got {rounding!r}")
-    max_int = np.iinfo(np.int64).max
-    min_npix = np.nan_to_num(min_npix, nan=0.0, posinf=float(max_int), neginf=0.0)
-    min_npix = np.clip(min_npix, 0.0, float(max_int)).astype(np.int64)
+    # 2^62 is exact in float64 (unlike INT64_MAX = 2^63 - 1 which rounds up to 2^63 and overflows int64 on x86_64)
+    max_safe_int = 1 << 62
+    min_npix = np.nan_to_num(min_npix, nan=0.0, posinf=float(max_safe_int), neginf=0.0)
+    min_npix = np.clip(min_npix, 0.0, float(max_safe_int)).astype(np.int64)
     min_npix[0] = 0
     return min_npix, npix
 

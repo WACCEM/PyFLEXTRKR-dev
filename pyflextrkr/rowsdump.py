@@ -308,8 +308,13 @@ def config_files(config_file):
             config = yaml.full_load(f)
     except (OSError, yaml.YAMLError) as error:
         raise RowsdumpError(f"{config_file}: cannot be read ({' '.join(str(error).split())})")
-    if not isinstance(config, dict) or not {"root_path", "stats_path_name", "mcsfinal_filebase"} <= set(config):
-        raise RowsdumpError(f"{config_file}: not a config of MCS tracking (it needs root_path, stats_path_name and mcsfinal_filebase)")
+    if not isinstance(config, dict) or not {"root_path", "stats_path_name"} <= set(config):
+        raise RowsdumpError(f"{config_file}: not a tracking config (it needs root_path and stats_path_name)")
+    feature_type = str(config.get("feature_type", ""))
+    has_mcs = "mcsfinal_filebase" in config
+    has_generic = any(k in config for k in ("finalstats_filebase", "trackstats_filebase", "cellpcp_out_filebase")) or feature_type in ("generic", "coldpool", "radar_cells")
+    if not (has_mcs or has_generic):
+        raise RowsdumpError(f"{config_file}: not a config of tracking statistics (missing mcsfinal_filebase / finalstats_filebase / trackstats_filebase)")
 
     # Without dates in the config they come from the names of the input files, which only load_config knows (slower: it imports pandas)
     if config.get("startdate") is None or config.get("enddate") is None:
@@ -321,9 +326,18 @@ def config_files(config_file):
 
     # The steps that write statistics, with the names and the defaults that the steps use. The pipeline follows from the feature type, as in
     # step_outputs: the configs of the radar pipeline can have the file base names of the Tb+PF steps too
-    if "tb_pf" in str(config.get("feature_type", "")):
+    if "tb_pf" in feature_type:
         bases = [("identifymcs", config.get("mcstbstats_filebase")), ("matchpf", config.get("mcspfstats_filebase")),
                  ("robustmcs", config.get("mcsrobust_filebase")), ("speed", config["mcsfinal_filebase"])]
+    elif feature_type in ("generic", "coldpool", "radar_cells") and not has_mcs:
+        bases = [("trackstats", config.get("trackstats_filebase", "trackstats_"))]
+        if config.get("finalstats_filebase"):
+            bases.append(("mergesplit", config["finalstats_filebase"]))
+        if config.get("run_cellpcp") or config.get("cellpcp_out_filebase"):
+            bases.append(("cellpcp", config.get("cellpcp_out_filebase", "trackstats_rain_")))
+    elif feature_type == "tb_only" or (has_mcs and "mcstbstats_filebase" in config and "mcsrobust_filebase" not in config):
+        bases = [("identifymcs", config.get("mcstbstats_filebase", "mcs_tracks_")),
+                 ("speed", config["mcsfinal_filebase"])]
     else:
         bases = [("identifymcs", config.get("mcsradarstats_filebase", "mcs_tracks_")),
                  ("regionprops", config.get("mcsrobust_filebase")), ("speed", config["mcsfinal_filebase"])]
