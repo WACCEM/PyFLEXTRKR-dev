@@ -252,7 +252,7 @@ def regionprops_singlefile(
         cell_cluster_number = redilate_cell_clusters(cell_cluster_number, overwrite_km, config).astype(np.int64)
 
     ny, nx = feature_number.shape
-    pixel_area = get_pixel_area(config)
+    pixel_area = get_pixel_area(config, latitude=latitude, longitude=longitude)
     # Pixel length for the shape statistics: 'latlon' measures them in km from the local grid steps of each feature
     # (feature_shape.regionprops_shape_km, mean_pixelength None), 'fixed' uses regionprops in pixels times pixel_radius
     mean_pixelength = None if area_method == "latlon" else pixel_radius

@@ -42,6 +42,10 @@ def link_folders(out_dir, sources, patterns=('cloudid_*.nc', 'track_*.nc'), chec
         SystemExit: the copies of a file name in two sources differ in size.
     """
     os.makedirs(out_dir, exist_ok=True)
+    out_real = os.path.realpath(out_dir)
+    for source in sources:
+        if os.path.realpath(source) == out_real:
+            raise SystemExit(f"ERROR: output directory {out_dir} is the same as source directory {source}")
     first_target = {}
     counts = {'linked': 0, 'existing': 0, 'duplicates': 0}
     # Loop over the source folders in time order, and over their entries that match a pattern

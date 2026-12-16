@@ -415,10 +415,9 @@ def identifymcs_radar_rows(config):
     builder.add_entry_var("feature_class", feature_class_flat[index], {
         "long_name": "Per-time feature class: 1=MCS, 2=multi-cell, 3=single-cell, 4=stratiform", "units": "unitless",
         "_FillValue": fillval}, fill=fillval)
-    # mcs_status is 0 (not the _FillValue) where a track has no entry, as in the dense file
     builder.add_entry_var("mcs_status", mcs_status_flat[index], {
         "long_name": "Flag indicating the status of MCS based on radar criteria. 1=Yes, 0=No", "units": "unitless",
-        "_FillValue": fillval}, fill=0)
+        "_FillValue": fillval}, fill=fillval)
 
     # Merge / split fragments
     attrs_cn = {"merge": "Cloud numbers that merge into this track", "split": "Cloud numbers that split from this track"}

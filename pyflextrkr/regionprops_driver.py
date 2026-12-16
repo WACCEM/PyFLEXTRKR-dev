@@ -8,7 +8,7 @@ import dask
 
 from pyflextrkr.ft_utilities import subset_files_timerange, match_pairs_to_files
 from pyflextrkr.smooth_trajectory import smooth_trajectory
-from pyflextrkr.mcs_lifecycle import (upscale_growth, classify_lifecycle, effective_constants_text, lifecycle_global_attrs, lifecycle_tracks,
+from pyflextrkr.mcs_lifecycle import (_time_axis, upscale_growth, classify_lifecycle, effective_constants_text, lifecycle_global_attrs, lifecycle_tracks,
                                       lifecycle_method, lifecycle_line_varname, lifecycle_variable_attrs, mature_segments, n_lifecycle_stages)
 from pyflextrkr.identifymcs_radar import identify_mcs_periods_by_method, mcs_size_varname, mcs_params_from_config
 from pyflextrkr.regionprops_func import (
@@ -96,7 +96,7 @@ def compute_regionprops(config):
         track_classes = track_classes_from_config(config)
     except ValueError as err:
         logger.critical(f"{err} Tracking will now exit.")
-        sys.exit()
+        sys.exit(1)
 
     firstpass_file = f"{stats_path}{mcsradarstats_filebase}{startdate}_{enddate}.nc"
     statistics_outfile = f"{stats_path}{mcsrobust_filebase}{startdate}_{enddate}.nc"
@@ -106,7 +106,7 @@ def compute_regionprops(config):
     if firstpass_file == statistics_outfile:
         logger.critical(f"mcsradarstats_filebase and mcsrobust_filebase give the same file ({firstpass_file}); the first-pass "
                         f"file is read while the output is written, so they must differ. Tracking will now exit.")
-        sys.exit()
+        sys.exit(1)
     ds = xr.open_dataset(firstpass_file, mask_and_scale=False, decode_times=False)    # lazy: closed after the output is written
     ntracks = ds.sizes[tracks_dimname]
     ntimes = ds.sizes[times_dimname]
@@ -122,12 +122,12 @@ def compute_regionprops(config):
     else:
         if "track_class" not in ds:
             logger.critical(f"regionprops_track_classes is set but {firstpass_file} has no track_class. Tracking will now exit.")
-            sys.exit()
+            sys.exit(1)
         select_track = np.isin(ds["track_class"].values, track_classes)
     lifecycle_classes = params["mcs_lifecycle_classes"]
     if lifecycle_classes is not None and "track_class" not in ds:
         logger.critical(f"mcs_lifecycle_classes is set but {firstpass_file} has no track_class. Tracking will now exit.")
-        sys.exit()
+        sys.exit(1)
     n_pairs_all = int(np.isfinite(basetime).sum())
     # the pairs this step is responsible for (guardrails, smoothing, lifecycle)
     valid_pairs = np.isfinite(basetime) & select_track[:, None]
@@ -144,7 +144,7 @@ def compute_regionprops(config):
     nfiles = len(cloudidfiles)
     if nfiles == 0:
         logger.critical(f"No cloudid files found in {tracking_outpath}. Tracking will now exit.")
-        sys.exit()
+        sys.exit(1)
     required = list(REQUIRED_CLOUDID_VARS)
     # conv_diameter_sum (sum of the circular-equivalent diameters of the convective cells) is recomputed on the merged mask when
     # the first-pass file has it (first-pass files from before that variable existed do not, and then need no cell_number)
@@ -157,7 +157,7 @@ def compute_regionprops(config):
     if missing:
         hint = MISSING_CLUSTER_HINT if "cell_cluster_number" in missing else ""
         logger.critical(f"Cloudid file {cloudidfiles[0]} has no {missing}.{hint} Tracking will now exit.")
-        sys.exit()
+        sys.exit(1)
     if overwrite_km is not None:
         logger.info(f"cell_cluster_number dilated further by {overwrite_km:g} km and labeled again (conv_dilate_overwrite_radius_km)")
         if config.get("rangemask_varname", None) is not None:
@@ -235,7 +235,7 @@ def compute_regionprops(config):
         if n_valid > 0 and count / n_valid > MAX_BAD_FRACTION:
             logger.critical(f"More than {MAX_BAD_FRACTION:.0%} of the (track, time) pairs {what} ({count} of {n_valid}). "
                             f"Tracking will now exit.")
-            sys.exit()
+            sys.exit(1)
 
     #########################################################################
     # Assign the recomputed variables (over the first-pass ones)
@@ -326,13 +326,16 @@ def compute_regionprops(config):
     if line_varname not in ds:
         logger.critical(f"mcs_lifecycle_line_method is {line_varname} but {firstpass_file} has no {line_varname} "
                         f"(run_trackstats of this version writes conv_diameter_sum). Tracking will now exit.")
-        sys.exit()
+        sys.exit(1)
     line_length = ds[line_varname].values
     logger.info(effective_constants_text(params, time_resolution))
     track_class_all = ds["track_class"].values if "track_class" in ds else None
     for nt in lifecycle_tracks(track_lifetime_hr, track_class_all, params, select_track):
         n = int(track_duration[nt])
-        time_hours = (basetime[nt, :n] - basetime[nt, 0]) / 3600.0
+        if n <= 0:
+            continue
+        raw_time_hours = (basetime[nt, :n] - basetime[nt, 0]) / 3600.0
+        time_hours = _time_axis(raw_time_hours, n, time_resolution)
         stage, cyc, lc_idx, ncyc, complete = classify_lifecycle(
             total_conv_area[nt, :n], line_length[nt, :n], total_strat_area[nt, :n],
             time_resolution, params, time_hours=time_hours,

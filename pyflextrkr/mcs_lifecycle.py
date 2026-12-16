@@ -604,9 +604,10 @@ def classify_lifecycle(conv_area, conv_majoraxis, strat_area, time_resolution, p
     sf_floor = stratiform_floor(strat_area, params)
     S = Lf & (strat_area > 0) & (strat_area >= sf_floor)
 
-    # Constants in hours, rounded to whole steps of the nominal resolution (as before), then compared with
-    # the real time axis; a quarter step of tolerance absorbs round-off of the time axis
-    gap_h = _steps_from_hours(params['mcs_lifecycle_gap_hour'], time_resolution) * time_resolution
+    # Constants in hours, rounded to whole steps of the nominal resolution (0 disables gap bridging),
+    # then compared with the real time axis; a quarter step of tolerance absorbs round-off of the time axis
+    gap_hour = params['mcs_lifecycle_gap_hour']
+    gap_h = 0.0 if gap_hour <= 0 else int(round(gap_hour / time_resolution)) * time_resolution
     genesis_lag_h = _lag_hours(params['mcs_lifecycle_genesis_lag_hour'], time_resolution)
     mature_lag_h = _lag_hours(params['mcs_lifecycle_mature_lag_hour'], time_resolution)
     tol = 0.25 * time_resolution

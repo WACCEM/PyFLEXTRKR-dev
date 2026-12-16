@@ -32,10 +32,12 @@ if __name__ == '__main__':
     ap.add_argument("--month", type=int, default=None)
     ap.add_argument("--scheduler", default=None, help="Dask scheduler file (run_parallel 2)")
     args = ap.parse_args()
+    if (args.year is None) != (args.month is None):
+        ap.error("--year and --month must be provided together")
 
     config = load_config(args.tracking_config, make_dirs=False)      # the tracking is only read: no folder is made in its root
     with open(args.trackpcp_config) as f:
-        config.update(yaml.full_load(f))
+        config.update(yaml.safe_load(f))
 
     run_parallel = config.get("run_parallel", 0)
     client = None
@@ -46,17 +48,20 @@ if __name__ == '__main__':
         client = Client(cluster)
         client.run(setup_logging)
     elif run_parallel == 2:
+        if not args.scheduler:
+            ap.error("--scheduler is required when run_parallel == 2")
         client = Client(scheduler_file=args.scheduler)
         client.run(setup_logging)
     else:
         logger.info("Running in serial.")
 
-    if 1 in args.steps:
-        compute_track_precip(config)
-    if 2 in args.steps:
-        compute_track_pixel_accum(config)
-    if 3 in args.steps:
-        compute_class_maps(config, year=args.year, month=args.month)
-
-    if client is not None:
-        client.close()
+    try:
+        if 1 in args.steps:
+            compute_track_precip(config)
+        if 2 in args.steps:
+            compute_track_pixel_accum(config)
+        if 3 in args.steps:
+            compute_class_maps(config, year=args.year, month=args.month)
+    finally:
+        if client is not None:
+            client.close()

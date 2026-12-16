@@ -188,7 +188,8 @@ def reduce_by_track(trk_s, pix_s, conv_s, starts, ends, field_flat, area, stats,
             if kind == "count":
                 out[(sub, name)] = cnt.astype(np.float32)
             elif kind == "area":
-                out[(sub, name)] = (np.add.reduceat(np.where(sel, area_pix, 0.0), starts) if n else np.zeros(0)).astype(np.float32)
+                area_fin = np.nan_to_num(area_pix, nan=0.0)
+                out[(sub, name)] = (np.add.reduceat(np.where(sel, area_fin, 0.0), starts) if n else np.zeros(0)).astype(np.float32)
             elif kind == "sum":
                 out[(sub, name)] = np.where(cnt > 0, total, np.nan).astype(np.float32)
             elif kind == "mean":
@@ -270,11 +271,16 @@ def local_box_sizes(static, iy, ix):
     step_len = static.get("step_len")
     if step_len is None or iy.size == 0:
         return [px for _, px in static["boxes"]]
-    # Lat/lon grid: grid-step lengths at the centre pixel of the track
+    # Lat/lon grid: median of finite positive grid-step lengths over the track's own pixels
     lx, ly = step_len
-    yc = int(np.clip(np.round(np.mean(iy)), 0, lx.shape[0] - 1))
-    xc = int(np.clip(np.round(np.mean(ix)), 0, lx.shape[1] - 1))
-    return [(odd_box_pixels(km, float(ly[yc, xc])), odd_box_pixels(km, float(lx[yc, xc]))) for _, km in static["box_km"]]
+    lx_vals = lx[iy, ix]
+    ly_vals = ly[iy, ix]
+    lx_ok = lx_vals[np.isfinite(lx_vals) & (lx_vals > 0)]
+    ly_ok = ly_vals[np.isfinite(ly_vals) & (ly_vals > 0)]
+    if lx_ok.size == 0 or ly_ok.size == 0:
+        return [px for _, px in static["boxes"]]
+    step_x, step_y = float(np.median(lx_ok)), float(np.median(ly_ok))
+    return [(odd_box_pixels(km, step_y), odd_box_pixels(km, step_x)) for _, km in static["box_km"]]
 
 
 def precip_features(rain, swath, conv, y0, x0, lon, lat, pixel_area, pixel_length, rr_thresh, heavy_thresh, nmaxpf,
@@ -343,7 +349,7 @@ def precip_features(rain, swath, conv, y0, x0, lon, lat, pixel_area, pixel_lengt
         gy, gx = iy + y0, ix + x0
         v = rain[m]
         area = pixel_area[gy, gx] if np.ndim(pixel_area) else np.full(iy.size, float(pixel_area))
-        out["pf_area"][r] = area.sum()
+        out["pf_area"][r] = float(np.nansum(area))
         out["pf_lon"][r], out["pf_lat"][r] = np.nanmean(lon[gy, gx]), np.nanmean(lat[gy, gx])
         out["pf_rainrate"][r] = np.nanmean(v)
         out["pf_maxrainrate"][r] = np.nanmax(v)
@@ -353,11 +359,11 @@ def precip_features(rain, swath, conv, y0, x0, lon, lat, pixel_area, pixel_lengt
         out["pf_accumrainheavy"][r] = np.nansum(v[heavy]) if heavy.any() else np.nan
         cc = conv[m]
         if cc.any():
-            out["pf_ccarea"][r] = area[cc].sum()
+            out["pf_ccarea"][r] = float(np.nansum(area[cc]))
             out["pf_ccrainrate"][r] = np.nanmean(v[cc])
             out["pf_ccrainamount"][r] = np.nansum(v[cc])
         if (~cc).any():
-            out["pf_sfarea"][r] = area[~cc].sum()
+            out["pf_sfarea"][r] = float(np.nansum(area[~cc]))
             out["pf_sfrainrate"][r] = np.nanmean(v[~cc])
             out["pf_sfrainamount"][r] = np.nansum(v[~cc])
         imax = int(np.nanargmax(v))
@@ -441,7 +447,7 @@ def trackpcp_stats_window(task, static):
     out = {}
     tr_nsteps, nsteps = owner["track_nsteps"]
     pos = np.searchsorted(tracks, tr_nsteps)
-    ok = (pos < ntr) & (tracks[np.minimum(pos, ntr - 1)] == tr_nsteps)
+    ok = (pos < ntr) & (tracks[np.minimum(pos, ntr - 1)] == tr_nsteps) if ntr else np.zeros(0, dtype=bool)
     v = np.full(ntr, np.nan, dtype=np.float32)
     v[pos[ok]] = nsteps[ok]
     out["pcp_nsteps"] = v
@@ -465,7 +471,7 @@ def trackpcp_stats_window(task, static):
         # volumetric rain: sum(rate x area), computed with the pixel areas
         vals = field_flat[pix_s].astype(np.float64)
         # Pixel areas of the swath pixels (flat indices into a 2D area on lat/lon grids)
-        area_pix = np.ravel(area)[pix_s] if np.ndim(area) else np.full(vals.shape, float(area))
+        area_pix = np.nan_to_num(np.ravel(area)[pix_s], nan=0.0) if np.ndim(area) else np.full(vals.shape, float(area))
         fin = np.isfinite(vals)
         subsets = {"": np.ones(vals.shape, bool)}
         if have_conv:
@@ -490,6 +496,8 @@ def trackpcp_stats_window(task, static):
         if starts.size:
             ntot = np.add.reduceat(np.ones(vals.shape), starts)
             put("pcp_valid_frac", np.add.reduceat(fin.astype(float), starts) / np.maximum(ntot, 1))
+        else:
+            put("pcp_valid_frac", np.zeros(0, dtype=np.float32))
         # precipitation features
         nmaxpf = static["nmaxpf"]
         pf = {name: np.full((ntr, nmaxpf), np.nan, dtype=np.float32) for name in PF_NAMES}
@@ -648,12 +656,12 @@ def trackpcp_metrics_block(task, static):
         p = pix[a:b].astype(np.int64)
         v = accum[a:b].astype(np.float64)
         iy, ix = p // nx, p % nx
-        area_p = area[iy, ix] if np.ndim(area) else np.full(p.size, float(area))
+        area_p = np.nan_to_num(area[iy, ix], nan=0.0) if np.ndim(area) else np.full(p.size, float(area))
         out["accum_max_mm"][j] = v.max()
-        out["accum_vol_1e6m3"][j] = float(np.sum(v * area_p)) * 1e-3
-        out["swath_area_km2"][j] = area_p.sum()
+        out["accum_vol_1e6m3"][j] = float(np.nansum(v * area_p)) * 1e-3
+        out["swath_area_km2"][j] = float(np.nansum(area_p))
         for t in thresholds:
-            out[f"area_ge{t:g}mm_km2"][j] = area_p[v >= t].sum()
+            out[f"area_ge{t:g}mm_km2"][j] = float(np.nansum(area_p[v >= t]))
         y0, x0 = iy.min(), ix.min()
         h, w = int(iy.max() - y0) + 1, int(ix.max() - x0) + 1
         patch = np.zeros((h, w), dtype=np.float32)
@@ -664,16 +672,19 @@ def trackpcp_metrics_block(task, static):
             out[f"local_depth_mm_{label}"][j] = val
         labels, nl = ndimage.label(patch >= cthresh)
         if nl > 0:
-            cvol = ndimage.sum(patch, labels, index=np.arange(1, nl + 1))
-            cnpix = np.bincount(labels.ravel(), minlength=nl + 1)[1:]
-            best = int(np.argmax(cvol))
             if np.ndim(area):
-                # Lat/lon grid: area and volume of the cluster from the area of each of its pixels
+                # Lat/lon grid: select the cluster with largest physical volume sum(depth * pixel_area)
+                patch_area = np.nan_to_num(area[y0:y0 + h, x0:x0 + w], nan=0.0)
+                cvol = ndimage.sum(patch * patch_area, labels, index=np.arange(1, nl + 1))
+                best = int(np.argmax(cvol))
                 cy, cx = np.nonzero(labels == best + 1)
                 area_c = area[cy + y0, cx + x0]
                 out["cluster_area_km2"][j] = float(np.nansum(area_c))
                 out["cluster_vol_1e6m3"][j] = float(np.nansum(patch[cy, cx] * area_c)) * 1e-3
             else:
+                cvol = ndimage.sum(patch, labels, index=np.arange(1, nl + 1))
+                cnpix = np.bincount(labels.ravel(), minlength=nl + 1)[1:]
+                best = int(np.argmax(cvol))
                 # Uniform grid: pixel count times the pixel area
                 amean = float(area_p.mean())
                 out["cluster_area_km2"][j] = cnpix[best] * amean

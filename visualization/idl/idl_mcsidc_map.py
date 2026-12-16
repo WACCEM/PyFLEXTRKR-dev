@@ -467,7 +467,8 @@ def work_for_time_loop(datafile, track_dict, map_info, plot_info, config, ifile)
         return 1
 
     # Index window of the map extent (a smaller domain reads less data), or the whole domain
-    window = find_subset_window(ds, tb_varname, map_extent) if map_info.get('subset', 0) == 1 else None
+    subset_var = tb_varname if panels == 2 else var2_varname
+    window = find_subset_window(ds, subset_var, map_extent) if map_info.get('subset', 0) == 1 else None
     if window is not None:
         sel = lambda name: ds[name].isel(window).squeeze()
     else:

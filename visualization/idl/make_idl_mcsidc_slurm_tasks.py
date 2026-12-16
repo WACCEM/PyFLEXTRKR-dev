@@ -235,7 +235,7 @@ def slurm_script(args, task_file, ntasks, log_dir):
         export OMP_NUM_THREADS=1
 
         # The line of the task file with the number of this job of the array
-        LINE=$(sed -n "$SLURM_ARRAY_TASK_ID"p {task_file})
+        LINE=$(sed -n "$SLURM_ARRAY_TASK_ID"p {shlex.quote(task_file)})
         echo $LINE
         # Run it: the animation, then the test that the mp4 exists; the status of the job is its status
         eval "$LINE"

@@ -142,9 +142,9 @@ def remap_settings(config):
     s.update({k: v for k, v in block.items() if v is not None})
     if s["pack"] not in PACK_TYPES:
         raise ValueError(f"remap: pack must be one of {', '.join(PACK_TYPES)}, not {s['pack']!r}")
-    if s["output_hours"] not in (1, 2, 3, 4, 6, 8, 12, 24):
+    if isinstance(s["output_hours"], bool) or s["output_hours"] not in (1, 2, 3, 4, 6, 8, 12, 24):
         raise ValueError(f"remap: output_hours must be a divisor of 24, not {s['output_hours']!r}")
-    if s["workers"] != "auto" and (not isinstance(s["workers"], int) or s["workers"] < 1):
+    if s["workers"] != "auto" and (isinstance(s["workers"], bool) or not isinstance(s["workers"], int) or s["workers"] < 1):
         raise ValueError(f"remap: workers must be 'auto' or a number of processes, not {s['workers']!r}")
     # The names of the grids: they identify the map, so a source without a grid file needs one
     if not s["src_grid_file"] and not s.get("src_name"):
@@ -312,7 +312,7 @@ def make_pool(workers):
     Process pool whose processes are forks of a clean server process (cheap to start on a shared file system, no threads to inherit).
     """
     context = mp.get_context("forkserver")
-    context.set_forkserver_preload(["__main__", "numpy", "netCDF4", "cftime"])
+    context.set_forkserver_preload(["pyflextrkr.remap_driver", "numpy", "netCDF4", "cftime"])
     os.environ.update({k: v for k, v in THREAD_ENV.items() if k == "HDF5_USE_FILE_LOCKING"})
     return cf.ProcessPoolExecutor(max_workers=workers, mp_context=context)
 
@@ -536,7 +536,7 @@ def make_map(settings, method, sample_file, n_source):
         if settings["weight_env_script"]:
             # The programs of the environment script (MPI builds). srun takes the CPU binding of the step it is started in: remove it, or all the MPI
             # tasks share the cores of that step
-            script = 'unset ${!SLURM_CPU_BIND@}; source "$0" > /dev/null 2>&1; export MPICH_GPU_SUPPORT_ENABLED=0; exec ncremap "$@"'
+            script = 'unset ${!SLURM_CPU_BIND@}; source "$0" > /dev/null || exit 1; export MPICH_GPU_SUPPORT_ENABLED=0; exec ncremap "$@"'
             proc = subprocess.run(["bash", "-c", script, settings["weight_env_script"], *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                   env={**os.environ, "TMPDIR": work_dir, "HDF5_USE_FILE_LOCKING": "FALSE"}, cwd=work_dir)
             if proc.returncode != 0 or not os.path.exists(part):
@@ -954,8 +954,8 @@ def prepare_input(settings, entries, work_dir, steps):
     for k, path in enumerate(files):
         idx = [e[2] for e in entries if e[1] == path]
         stride = idx[1] - idx[0] if len(idx) > 1 else 1
-        if any(b - a != stride for a, b in zip(idx, idx[1:])):
-            raise ValueError(f"{path}: the times that are needed are not evenly spaced in the file")
+        if stride < 1 or any(b - a != stride for a, b in zip(idx, idx[1:])):
+            raise ValueError(f"{path}: the times that are needed are not evenly spaced in ascending order in the file")
         pieces.append(os.path.join(work_dir, f"piece{k}.nc"))
         run_tool(settings, "ncks", ["-O", "-h", "-v", ",".join(sources), "-d", f"{time_dim},{idx[0]},{idx[-1]},{stride}", path, pieces[-1]])
     current = pieces[0]
@@ -1004,7 +1004,9 @@ def write_output(path, config, settings, block, fields, attributes, lat, lon, re
     """
     y, x = config.get("y_coordname", "lat"), config.get("x_coordname", "lon")
     t_name = config.get("time_coordname", "time")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     part = os.path.join(os.path.dirname(path), f".{os.path.basename(path)}.{os.uname().nodename}.{os.getpid()}.part")
     pack = settings["pack"]
     try:
@@ -1076,7 +1078,10 @@ def process_task(task, config, settings, tmp_dir):
     attributes = {}
     with Dataset(files[0]) as ds:
         tv = ds[settings["time_name"]]
-        reference = (getattr(tv, "calendar", "standard").lower(), tv.units.split(" since ")[1])
+        parts = re.split(r"\s+since\s+", tv.units, maxsplit=1, flags=re.IGNORECASE)
+        if len(parts) != 2:
+            raise ValueError(f"{files[0]}: unexpected time units {tv.units!r}")
+        reference = (getattr(tv, "calendar", "standard").lower(), parts[1])
         for v in settings["variables"]:
             src = ds[v["sources"][0]]
             attributes[v["out"]] = {k: src.getncattr(k) for k in src.ncattrs() if k not in skip}
@@ -1250,7 +1255,11 @@ def remap_driver(config):
             pass
     # 4. The report
     report = make_report(config, settings, blocks, states, results, maps, workers, scan_seconds, time.time() - start)
-    with open(report_path(config), "w") as f:
+    rpath = report_path(config)
+    rdir = os.path.dirname(rpath)
+    if rdir:
+        os.makedirs(rdir, exist_ok=True)
+    with open(rpath, "w") as f:
         json.dump(report, f, indent=1)
     logger.info(f"Done with the remapping: {report['n_files_written']} files, {report['gb_written']:.1f} GB in {report['seconds']:.0f} s")
     return report

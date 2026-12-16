@@ -91,7 +91,8 @@ def _mcs_periods(meets_criteria, basetime, time_resolution, params):
     """
     mcs_status = np.zeros(len(meets_criteria), dtype=np.int16)
     idx = np.where(meets_criteria)[0]
-    gap_steps = _steps_from_hours(params['mcs_gap_hour'], time_resolution)
+    gap_hour = params['mcs_gap_hour']
+    gap_steps = 0 if gap_hour <= 0 else int(round(gap_hour / time_resolution))
 
     is_mcs = False
     for group in group_contiguous_indices(idx, gap_steps):
@@ -729,7 +730,7 @@ def identifymcs_radar(config):
             f"trackstats file. Available: {list(sparse_dict.keys())}"
         )
         logger.critical("Tracking will now exit.")
-        sys.exit()
+        sys.exit(1)
 
     track_duration = ds_1d["track_duration"].values
     end_merge_tracknumber = ds_1d["end_merge_tracknumber"].values.astype(float)
@@ -743,7 +744,7 @@ def identifymcs_radar(config):
             f"the trackstats file. Rerun run_trackstats, or set mcs_size_method: majoraxis. Available: {list(sparse_dict.keys())}"
         )
         logger.critical("Tracking will now exit.")
-        sys.exit()
+        sys.exit(1)
     size_2d = sparse_dict[size_varname].toarray()
     dbz45_2d = sparse_dict[mcs_dbz45_area_varname].toarray()
     basetime_2d = sparse_dict["base_time"].toarray()
@@ -758,7 +759,7 @@ def identifymcs_radar(config):
     # MCS test and feature classification, per track
     #########################################################################
     is_mcs = np.zeros(ntracks_all, dtype=bool)
-    mcs_status_2d = np.zeros((ntracks_all, max_trackduration), dtype=np.int16)
+    mcs_status_2d = np.full((ntracks_all, max_trackduration), fillval, dtype=np.int16)
     feature_class_2d = np.full((ntracks_all, max_trackduration), fillval, dtype=np.int16)
     track_class = np.full(ntracks_all, fillval, dtype=np.int16)
 
@@ -868,7 +869,7 @@ def identifymcs_radar(config):
     varlist = {}
     for key, value in sparse_dict.items():
         dense_array = value.toarray()
-        if isinstance(dense_array[0, 0], np.floating):
+        if np.issubdtype(dense_array.dtype, np.floating):
             dense_array[mask] = fillval_f
         else:
             dense_array[mask] = fillval

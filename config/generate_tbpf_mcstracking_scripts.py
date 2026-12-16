@@ -281,10 +281,12 @@ def folders_of(config_text):
     return {'root': c['root_path'], 'tracking_name': c['tracking_path_name'],
             'tracking': os.path.join(c['root_path'], c['tracking_path_name']).rstrip('/') + '/',
             'stats': os.path.join(c['root_path'], c['stats_path_name']).rstrip('/') + '/',
-            'tracknumbers_filebase': c.get('tracknumbers_filebase', 'tracknumbers_')}
+            'tracknumbers_filebase': c.get('tracknumbers_filebase', 'tracknumbers_'),
+            'cloudid_filebase': c.get('cloudid_filebase', 'cloudid_'),
+            'track_filebase': c.get('track_filebase', 'track_')}
 
 
-def stitch_lines(group, month_folders, link_folder, stats_folder, filebase):
+def stitch_lines(group, month_folders, link_folder, stats_folder, filebase, patterns=None):
     """
     The shell lines of a stats job that join the periods of its chunk: the folder of links, then the stitched tracknumbers file.
 
@@ -308,6 +310,8 @@ def stitch_lines(group, month_folders, link_folder, stats_folder, filebase):
     # The tracknumbers file of a range of periods: the name gettracks gives it (filebase + startdate + _ + enddate)
     name = lambda first, last: f"{stats_folder}{filebase}{first['start']}_{last['end']}.nc"
     link = ['python', os.path.join(RUNSCRIPT_DIR, 'link_period_folders.py'), link_folder] + month_folders
+    if patterns:
+        link = link + ['--patterns'] + list(patterns)
     stitch = (['python', os.path.join(RUNSCRIPT_DIR, 'stitch_tracknumbers.py'), name(group[0], group[-1])]
               + [name(m, m) for m in group] + ['--tracking-dirs'] + month_folders + ['--require-seams'])
     return ("# Join the periods of this chunk: one folder with links to their files, the stitched tracknumbers file (--require-seams: a boundary\n"
@@ -601,7 +605,12 @@ def build_campaign(periods, config_template, output_dir, input_dir=None, root_pa
         month_folders = [folders_of(fill_config(template, p, input_dir, root_path, {}))['tracking'] for p in group]
         base = folders_of(fill_config(template, first, input_dir, root_path, {}))
         link_name = os.path.join(os.path.dirname(base['tracking_name'].rstrip('/')), f'campaign_{tag}')
-        prelude = stitch_lines(group, month_folders, os.path.join(base['root'], link_name), base['stats'], base['tracknumbers_filebase'])
+        custom_patterns = (
+            [f"{base['cloudid_filebase']}*.nc", f"{base['track_filebase']}*.nc"]
+            if (base['cloudid_filebase'] != 'cloudid_' or base['track_filebase'] != 'track_') else None
+        )
+        prelude = stitch_lines(group, month_folders, os.path.join(base['root'], link_name), base['stats'],
+                               base['tracknumbers_filebase'], patterns=custom_patterns)
         multi = stats_nodes > 1
         stats_overrides = {'tracking_path_name': link_name}
         if multi:

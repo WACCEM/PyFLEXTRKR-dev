@@ -435,6 +435,8 @@ def dense_from_records(itrack, itime, values, ntracks, ntimes, rows_per_block=10
     """Lazy dense (ntracks, ntimes[, ncol]) array of NaN with the record values set, built block by block when it is
     written (the sparse records stay small). itrack must be sorted ascending."""
     extra = (values.shape[1],) if values.ndim == 2 else ()
+    if ntracks == 0:
+        return da.empty((0, ntimes) + extra, dtype=dtype)
     blocks = []
     for a in range(0, ntracks, rows_per_block):
         b = min(a + rows_per_block, ntracks)
@@ -548,6 +550,11 @@ def compute_track_precip(config):
 
     os.makedirs(S["outdir"], exist_ok=True)
     outfile = track_precip_file(config, S)
+    if os.path.isfile(T["stats_file"]) and os.path.abspath(outfile) == os.path.abspath(T["stats_file"]):
+        T["ds"].close()
+        logger.critical(f"trackpcp output file {outfile} would overwrite input stats file {T['stats_file']}. "
+                        f"Set a distinct trackpcp_out_filebase or trackpcp_outdir. Exiting.")
+        sys.exit(1)
     if os.path.isfile(outfile):
         os.remove(outfile)
     T["ds"].close()
@@ -596,10 +603,16 @@ def compute_track_pixel_accum(config):
     S = settings(config)
     t0 = time.time()
     T = open_tracks(config, S)
-    source = _source_for(config, S, S["period"])
-    pixel_files, pixel_bt = _pixel_files(config, S)
-    tasks, diag = plan_windows(config, S, T, source, pixel_files, pixel_bt, period=S["period"])
-    static = build_static(config, S, T, source, pixel_files)
+    try:
+        source = _source_for(config, S, S["period"])
+        pixel_files, pixel_bt = _pixel_files(config, S)
+        if source.nrecords == 0 or len(pixel_files) == 0:
+            logger.critical(f"No data ({source.nrecords} records) or pixel files ({len(pixel_files)}) in the period. Exiting.")
+            sys.exit(1)
+        tasks, diag = plan_windows(config, S, T, source, pixel_files, pixel_bt, period=S["period"])
+        static = build_static(config, S, T, source, pixel_files)
+    finally:
+        T["ds"].close()
     ntracks = T["ntracks"]
     nx = static["nx"]
     logger.info(f"Pixel accumulation: {len(tasks)} windows, classes {S['classes'] or 'all'}, boxes {static['boxes']}")
@@ -724,38 +737,59 @@ def compute_class_maps(config, year=None, month=None, outfile=None, tracks=None)
     logger = logging.getLogger(__name__)
     S = settings(config)
     t0 = time.time()
+    owns_tracks = tracks is None
     T = tracks if tracks is not None else open_tracks(config, S)
-    pixel_files, pixel_bt = _pixel_files(config, S)
-    period = S["period"] or (float(config["start_basetime"]), float(config["end_basetime"]))
-    if year is not None and month is not None:
-        import calendar
-        import datetime
-        m0 = calendar.timegm(datetime.datetime(int(year), int(month), 1).timetuple())
-        ny_, nm_ = (int(year) + (int(month) == 12), 1 if int(month) == 12 else int(month) + 1)
-        m1 = calendar.timegm(datetime.datetime(ny_, nm_, 1).timetuple())
-        # the part of the month that is inside the period (a run of two days has two days of May, not 744 windows)
-        period = (max(float(m0), period[0]), min(float(m1), period[1]))
-        if period[0] >= period[1]:
-            raise ValueError(f"{year}-{int(month):02d} is outside the tracking period of the config ({config['startdate']} to {config['enddate']})")
-    source = _source_for(config, S, period)          # only the data records of the period (one month of a year run)
-    tasks, diag = plan_windows(config, S, T, source, pixel_files, pixel_bt, include_empty=True, period=period)
-    if T["class_values"] is None:
-        class_values, class_names = [1], ["all"]
-        extra = {"class_lut": np.where(np.arange(T["ntracks"] + 1) > 0, 1, 0).astype(np.int16)}
-    else:
-        class_values, class_names = T["class_values"], T["class_names"]
-        extra = {}
-    static = build_static(config, S, T, source, pixel_files, extra={"class_values": class_values, **extra})
+    try:
+        pixel_files, pixel_bt = _pixel_files(config, S)
+        period = S["period"] or (float(config["start_basetime"]), float(config["end_basetime"]))
+        if year is not None and month is not None:
+            import calendar
+            import datetime
+            m0 = calendar.timegm(datetime.datetime(int(year), int(month), 1).timetuple())
+            ny_, nm_ = (int(year) + (int(month) == 12), 1 if int(month) == 12 else int(month) + 1)
+            m1 = calendar.timegm(datetime.datetime(ny_, nm_, 1).timetuple())
+            # the part of the month that is inside the period (a run of two days has two days of May, not 744 windows)
+            period = (max(float(m0), period[0]), min(float(m1), period[1]))
+            if period[0] >= period[1]:
+                raise ValueError(f"{year}-{int(month):02d} is outside the tracking period of the config ({config['startdate']} to {config['enddate']})")
+        source = _source_for(config, S, period)          # only the data records of the period (one month of a year run)
+        if source.nrecords == 0 or len(pixel_files) == 0:
+            logger.critical(f"Class maps: no data ({source.nrecords} records) or pixel files ({len(pixel_files)}) in the period. Exiting.")
+            sys.exit(1)
+        tasks, diag = plan_windows(config, S, T, source, pixel_files, pixel_bt, include_empty=True, period=period)
+        if T["class_values"] is None:
+            class_values, class_names = [1], ["all"]
+            extra = {"class_lut": np.where(np.arange(T["ntracks"] + 1) > 0, 1, 0).astype(np.int16)}
+        else:
+            class_values, class_names = T["class_values"], T["class_names"]
+            extra = {}
+        static = build_static(config, S, T, source, pixel_files, extra={"class_values": class_values, **extra})
+    finally:
+        if owns_tracks:
+            T["ds"].close()
     ny, nx = static["lon"].shape
     ncls = len(class_values)
     nwindows = len(tasks)
     logger.info(f"Class maps: {nwindows} windows, classes {dict(zip(class_values, class_names))}")
     nblocks = int(config.get("trackpcp_nblocks", config.get("nprocesses", 8)))
-    nblocks = max(1, min(nblocks, nwindows))
+    nblocks = max(1, min(nblocks, max(1, nwindows)))
     edges = np.linspace(0, nwindows, nblocks + 1).astype(int)
     btasks = [{"windows": tasks[edges[k]:edges[k + 1]]} for k in range(nblocks) if edges[k + 1] > edges[k]]
 
-    acc = {"nwindows": 0, "contested": 0}
+    npix = ny * nx
+    acc = {
+        "nwindows": 0, "contested": 0,
+        "precip": np.zeros((ncls, npix), dtype=np.float64),
+        "cloud_count": np.zeros((ncls, npix), dtype=np.int32),
+        "precip_count": np.zeros((ncls, npix), dtype=np.int32),
+        "total_precip": np.zeros(npix, dtype=np.float64),
+        "total_precip_count": np.zeros(npix, dtype=np.int32),
+    }
+    if static.get("conv_varname"):
+        acc["precip_conv"] = np.zeros((ncls, npix), dtype=np.float64)
+        acc["precip_strat"] = np.zeros((ncls, npix), dtype=np.float64)
+    if static.get("cov_varname"):
+        acc["precip_uncovered"] = np.zeros(npix, dtype=np.float64)
 
     def consume(i, res):
         if res is None:
@@ -780,10 +814,10 @@ def compute_class_maps(config, year=None, month=None, outfile=None, tracks=None)
     ds["longitude"] = (["y", "x"], static["lon"])
     ds["precip"] = (["class", "y", "x"], acc["precip"].reshape(shape3).astype(np.float32),
                     {"long_name": "Precipitation accumulated while the pixel is in a feature of the class", "units": "mm"})
-    ds["cloud_count"] = (["class", "y", "x"], acc["cloud_count"].reshape(shape3).astype(np.int16),
+    ds["cloud_count"] = (["class", "y", "x"], acc["cloud_count"].reshape(shape3).astype(np.int32),
                          {"long_name": "Number of data windows in which the pixel is in a feature of the class",
                           "units": "windows"})
-    ds["precip_count"] = (["class", "y", "x"], acc["precip_count"].reshape(shape3).astype(np.int16),
+    ds["precip_count"] = (["class", "y", "x"], acc["precip_count"].reshape(shape3).astype(np.int32),
                           {"long_name": f"Number of windows with precipitation >= {S['pcp_thresh']:g} mm/h in the class",
                            "units": "windows"})
     if "precip_conv" in acc:
@@ -793,7 +827,7 @@ def compute_class_maps(config, year=None, month=None, outfile=None, tracks=None)
                               {"long_name": "Precipitation in the stratiform part of the swath of the class", "units": "mm"})
     ds["total_precip"] = (["y", "x"], acc["total_precip"].reshape(ny, nx).astype(np.float32),
                           {"long_name": "Total precipitation", "units": "mm"})
-    ds["total_precip_count"] = (["y", "x"], acc["total_precip_count"].reshape(ny, nx).astype(np.int16),
+    ds["total_precip_count"] = (["y", "x"], acc["total_precip_count"].reshape(ny, nx).astype(np.int32),
                                 {"long_name": f"Number of windows with precipitation >= {S['pcp_thresh']:g} mm/h",
                                  "units": "windows"})
     if static.get("cov_varname"):

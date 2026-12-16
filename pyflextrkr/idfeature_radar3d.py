@@ -222,7 +222,7 @@ def idfeature_radar3d(
 
         # Optional missing-data guard: skip frames with too much missing coverage
         # rather than crashing (see feedback_guardrails_nan_not_crash)
-        if miss_thresh is not None:
+        if miss_thresh is not None and dbz_comp_vals.size > 0:
             missingfrac = np.count_nonzero(np.isnan(dbz_comp_vals)) / dbz_comp_vals.size
             if missingfrac > miss_thresh:
                 logger.info(
@@ -232,7 +232,7 @@ def idfeature_radar3d(
                 continue
 
         # Get pixel area (scalar for 'fixed', 2D array for 'latlon')
-        pixel_area = get_pixel_area(config)
+        pixel_area = get_pixel_area(config, latitude=grid_lat.data, longitude=grid_lon.data)
 
         #####################################################################
         # 1. Feature identification: detect-and-grow on column-max reflectivity
@@ -423,7 +423,7 @@ def idfeature_radar3d(
         # Get date/time and make output filename (same pattern as
         # idcells_reflectivity.py / idclouds_tbpf.py)
         #####################################################################
-        if ntimes > 1:
+        if ntimes > 1 or getattr(time_coords, "ndim", 0) == 0:
             timestamp = time_coords
         else:
             timestamp = time_coords[0]
