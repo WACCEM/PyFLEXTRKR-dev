@@ -152,6 +152,23 @@ about 90 GB in the main process (14 GB for May scaled with the number of tracks)
 incremental merge of step 2 (about 10 min at this size); it is not a limit. If a longer period or a larger domain is run, the options are (not implemented): skip the
 dense variables (the Parquet table has the same rows), merge in blocks of tracks.
 
+## Cell tracking: rain rate matched to the cells (cellpcp)
+
+`run_cellpcp: True` in the config of `runscripts/run_celltracking.py` runs `cellpcp_driver.cellpcp_driver` after the track statistics (default `False`, a run without the flag is
+unchanged). It matches a rain rate with the time step of the tracking (e.g. the 5-minute MRMS `PrecipRate`) to every cell at every time: one data record per pixel file, no window and no
+owner rule, because the cell masks of one time do not overlap. Output: `stats/trackstats_rain_START_END.rows`, the row statistics (`rowstats.load_trackstats`) with all variables of
+`trackstats_START_END.nc` (which is not changed) and `rain_mean`, `rain_max`, `rain_p95`, `rain_p99` [mm/h], `rain_volume` (sum of rain rate x pixel area [mm/h km2]), `rain_area`, `rain_mask_area` [km2],
+`rain_valid_frac`, and per track `track_rain_volume` [10^6 m3]. The statistics are over all valid pixels of the mask, the dry ones included.
+
+| key | default | meaning |
+|---|---|---|
+| `cellpcp_mask_varname` | `conv_mask_inflated` | mask: the expanded cell of the tracking; `conv_mask` = the cell before the expansion |
+| `cellpcp_rain_thresh` | `0.1` | rain rate [mm/h] above which a pixel counts for `rain_area` |
+| `cellpcp_stats` | `[mean, max, p95, p99]` | also `median`, `min`, `std`, any `pNN` |
+| `cellpcp_data_*` | the input files of the tracking | path, file name base, time format and variable of the rain rate |
+
+Test: `tests/test_cellpcp_synthetic.py`. Example: the configs in `scream/conus200/config`.
+
 ## Checks that were made (Apr-Sep 2025, MRMS)
 
 - brute-force reference on a synthetic grid (`tests/test_trackpcp_synthetic.py`, `tests/test_match_pairs_to_windows.py`): window matching, swath, convective swath, owner rule,

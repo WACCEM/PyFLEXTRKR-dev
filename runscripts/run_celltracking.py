@@ -74,3 +74,9 @@ if __name__ == '__main__':
     # Step 6 - Map tracking to pixel files
     if config.get('run_mapfeature', False):
         mapfeature_driver(config)
+
+    # Step 7 - Optional: rain rate matched to the cells at every time (cellpcp_* keys, pyflextrkr/cellpcp_driver.py)
+    # The import is here so that a run without this step is unchanged
+    if config.get('run_cellpcp', False):
+        from pyflextrkr.cellpcp_driver import cellpcp_driver
+        cellpcp_driver(config)
