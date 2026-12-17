@@ -182,6 +182,23 @@ For MCS tracking from Tb and precipitation, `runscripts/run_mcs_tbpf_unified.py`
 ### **Example run scripts and config files are in the highlighted directories:**
 ![](https://github.com/FlexTRKR/PyFLEXTRKR/releases/download/docs-assets/run_command_explanation.png)
 
+### **MCS tracking campaigns over months or years (recommended for new Tb + precipitation runs)**
+
+For long MCS tracking from Tb (or OLR) and precipitation, a generator writes the Slurm jobs of a whole campaign from one config template: one
+track job per month, all running at the same time, then one stats job per year that joins the months into continuous tracks and computes the
+statistics. The results equal those of a single run of the whole period. A year of global 0.1 degree hourly data takes about 1 hour of compute
+time and 6 to 7 node-hours, 5 to 6 times faster than the earlier scripts. The statistics are written both as compact row tables and as the usual
+netCDF file. Optional monthly rain maps and precipitation along the tracks are included.
+
+```bash
+cd config
+python generate_tbpf_mcstracking_scripts.py -s 2009-01 -e 2009-12 -c my_template.yml -o campaign_2009 \
+    --input-dir /path/to/olr_pcp --root-path /path/to/output --account <account> --stats-nodes 4            # writes the jobs
+python generate_tbpf_mcstracking_scripts.py <the same options> --submit                                    # submits them
+```
+
+What to fill in (data location, file names, variable names, resolution) and how to check the results: [docs/tbpf_campaign_quickstart.md](docs/tbpf_campaign_quickstart.md).
+
 
 ### **Command-line tool: `rowsdump`**
 

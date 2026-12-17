@@ -3,8 +3,8 @@
 How to run MCS tracking from brightness temperature (Tb) and precipitation (PF), `feature_type: tb_pf`, with the unified run script
 [run_mcs_tbpf_unified.py](../runscripts/run_mcs_tbpf_unified.py): for one period, for a campaign of months or a year (one job per month for the
 first three steps, one stitched job for the rest), with row-table statistics, output checks, optional monthly rain maps and optional per-track
-precipitation accumulation. It is the Tb+PF version of the workflow of the radar pipeline (`run_mcs_radar3d.py`); the stitching is described in
-[stitching.md](stitching.md), the row tables in [rowstats.md](rowstats.md) and their analysis with Pandas in [rowstats_pandas.md](rowstats_pandas.md), the precipitation along the tracks in
+precipitation accumulation. The short version (what to fill in, the commands) is [tbpf_campaign_quickstart.md](tbpf_campaign_quickstart.md); the
+stitching is described in [stitching.md](stitching.md), the row tables in [rowstats.md](rowstats.md) and their analysis with Pandas in [rowstats_pandas.md](rowstats_pandas.md), the precipitation along the tracks in
 [track_precipitation.md](track_precipitation.md). The worked example is the E3SM ne120 simulation on a 0.1 degree global grid
 ([The E3SM example](#the-e3sm-example-01-degree-global-hourly)).
 
@@ -137,7 +137,7 @@ the steps whose `run_<step>` flags are on, for the dates of the config, with no 
 
 ## Setup
 
-1. **Environment.** The python of the `pyflex26.3` environment (`/global/common/software/m1867/python/pyflex26.3` on Perlmutter), with this checkout,
+1. **Environment.** A PyFLEXTRKR environment (the jobs use the environment that runs the generator, or `--python-env`), with this checkout,
    Dask, xarray, pyarrow. Check: `python -c "import pyflextrkr.rowstats, pyflextrkr.step_outputs, pyflextrkr.rainmap_driver"`.
 2. **Templates.** [config_mcs_tbpf_e3sm_0p1deg_template.yml](../config/config_mcs_tbpf_e3sm_0p1deg_template.yml) (config; for raw model output that is remapped
    first: [config_mcs_tbpf_scream_ne1024pg2_0p1deg_template.yml](../config/config_mcs_tbpf_scream_ne1024pg2_0p1deg_template.yml)), [slurm_tbpf_mcstracking_track.sh](../config/slurm_tbpf_mcstracking_track.sh)
@@ -242,8 +242,8 @@ The flags `run_idfeature` ... `run_speed` (and the optional steps) say which ste
 cd config
 # 1. write the files and read the job list (nothing is submitted)
 python generate_tbpf_mcstracking_scripts.py -s 2009-01 -e 2009-12 -c config_mcs_tbpf_e3sm_0p1deg_template.yml -o campaign_2009 \
-    --input-dir /pscratch/sd/f/feng045/E3SM_polun/ne120_remap_0.1deg/olr_pcp \
-    --root-path /pscratch/sd/f/feng045/E3SM_polun/ne120_remap_0.1deg/mcs_tbpf/2009 --account <account> --stats-nodes 4
+    --input-dir /path/to/ne120_remap_0.1deg/olr_pcp \
+    --root-path /path/to/ne120_remap_0.1deg/mcs_tbpf/2009 --account <account> --stats-nodes 4
 # 2. read campaign_2009/slurm_*.sh, then submit with the same command and --submit
 # 3. after a failed job: write again (the same command) and submit only what is needed
 python generate_tbpf_mcstracking_scripts.py ... --submit --jobs track200906 stats200901_200912
@@ -304,7 +304,7 @@ run with exit code 1 (`verify_step_outputs`). The links, the stitching and the D
 ## The E3SM example: 0.1 degree global hourly
 
 The input is the E3SM ne120 simulation (0.25 degree output regridded to a 0.1 x 0.1 degree longitude-latitude grid): one file per hour,
-`/pscratch/sd/f/feng045/E3SM_polun/ne120_remap_0.1deg/olr_pcp/<year>/ne120_olr_pcp_<YYYYMMDDHH>.nc` (8,760 files for 2009), with `FLUT` (outgoing longwave radiation, W/m2) and `PRECT`
+`<input-dir>/<year>/ne120_olr_pcp_<YYYYMMDDHH>.nc` (8,760 files for 2009), with `FLUT` (outgoing longwave radiation, W/m2) and `PRECT`
 (precipitation, m/s) on the 1200 x 3600 grid of the IMERG land-sea mask (`IMERG_landmask_180W-180E_60S-60N.nc`, the same grid, checked), one time per file, noleap calendar.
 
 The template [config_mcs_tbpf_e3sm_0p1deg_template.yml](../config/config_mcs_tbpf_e3sm_0p1deg_template.yml) has every threshold of the IMERGv7 reference config (the grid is the same).
@@ -396,7 +396,7 @@ time_format: yyyymoddhh
 | `workers`, `threads` | `auto`, `1` | processes (one per input file; auto: from the cores and the memory of the node), threads of one `ncremap` |
 | `tmp_dir` | `null` | folder of the temporary files; `null`: `_tmp_remap` in `clouddata_path`, removed at the end |
 | `weight_env_script`, `weight_command_prefix`, `weight_options` | none | to make the weights with an MPI build of ESMF (below) |
-| `nco_bin` | the E3SM-unified folder on Perlmutter, then `PATH` | the NCO and ESMF programs |
+| `nco_bin` | the environment variable `PYFLEXTRKR_NCO_BIN`, then `PATH` | the folder of the NCO and ESMF programs (on NERSC Perlmutter, e.g. the `bin` folder of E3SM-unified) |
 
 All the variables must be in the same raw files: a run that has the OLR and the precipitation in different history files (E3SMv3 ne120: `FLUT` in h1, `PRECT` in h2) cannot be remapped with this step.
 
@@ -416,6 +416,25 @@ What the step checks and does:
   weight_env_script: /global/common/software/e3sm/anaconda_envs/load_latest_e3sm_unified_pm-cpu.sh
   weight_command_prefix: srun --overlap -N1 -n 64 -c 2 --cpu-bind=cores
 ```
+
+**When the environment script fails.** The script is sourced in a `bash` shell before `ncremap` runs, and a non-zero exit status of the script
+stops the step with `ncremap (with <script>) failed with exit code <n>` and the end of its output (in the log of the `weights` job). This is on
+purpose: if the script fails, the `ncremap` and `ESMF_RegridWeightGen` found next are not the MPI builds it should have set up, and for a very
+large grid the serial ESMF ends with a segmentation fault after minutes. Read the end of the message first: a missing module or a wrong path
+is a real error. If the script works but its last command returns a non-zero status harmlessly (a `module load` that only warns, a `conda
+activate` hook, a test such as `[ -n "$X" ] && ...` that is false), then either
+
+- end the script with `true` (or `return 0`), or add `|| true` to that command; or
+- point `weight_env_script` to a small wrapper of your own that sources the site script and ends with `true`:
+
+  ```bash
+  # my_e3sm_env.sh
+  source /global/common/software/e3sm/anaconda_envs/load_latest_e3sm_unified_pm-cpu.sh
+  true
+  ```
+
+Check the script by hand with `bash -c 'source <script> > /dev/null; echo $?; which ncremap ESMF_RegridWeightGen'`: the status must be 0
+and the programs those of the environment.
 
 **Measured** (SCREAMv1 Cess2 P4K, ne1024pg2 to 0.1 degree 60S-60N, OLR and precipitation, 24-hour raw files of 7.5 GB, one Perlmutter CPU node, 2026-12-04):
 
@@ -588,7 +607,17 @@ Two optional steps after `speed` (flags of the config; the generator takes them 
 **`run_rainmap` (on in the template): monthly maps.** For every calendar month of the period, from the pixel-level files of the MCSs: `precipitation` (total, mm), `mcs_precipitation` (inside the
 cold cloud shield of the MCSs, `cloudtracknumber`), `mcs_cloud_count` (hours with an MCS cloud shield at the pixel), `mcs_precipitation_count` (hours with an MCS precipitation feature,
 `pcptracknumber`) and `ntimes`, in `stats/monthly/mcs_rainmap_<YYYYMM>.nc` (`rainmap_outdir` moves them). It is the calculation of
-[calc_tbpf_mcs_monthly_rainmap.py](../Analysis/calc_tbpf_mcs_monthly_rainmap.py) (the same variables, values and attributes: a test compares the files), as a step of the run, so a year of 12 months runs in the stats job.
+[calc_tbpf_mcs_monthly_rainmap.py](../Analysis/calc_tbpf_mcs_monthly_rainmap.py) (the same variables, values and attributes for hourly data: a test compares the files), as a step of the run, so a year of 12 months runs in the stats job.
+
+*Time step.* Each pixel-level file stands for one time step of `datatimeresolution` hours: the sums over the files are multiplied by it, so the totals are in mm and the counts in hours
+for any time step (for hourly data the factor is 1). The step stops if the files of a month are not `datatimeresolution` apart (the median spacing of the times in their names), if the
+key is missing, or if the precipitation of the files is not a rate per hour (mm/h): a wrong time step cannot scale the maps silently. Every file has the attributes
+`time_resolution_hour` and `time_coverage` (the fraction of the time steps of the calendar month that have a file).
+
+*Which months.* A month gets a file if the period touches it, except a last month that the period covers for less than `monthly_min_coverage` (default 0.8) when the period also
+has at least one complete month: e.g. the 30 minutes of January 2010 at the end of the 2009 campaign of the IMERG files (`--seam-offset-minutes 30`), or a run that stops on 15 June.
+A first month that starts late and a short period without a complete month (a test of a few days) keep all their months. Missing files inside a month do not count against it:
+see `time_coverage`. The class maps of `trackpcp` by month follow the same months.
 
 With a Dask client every pixel-level file is read by a task of its own (opened and closed inside the task, so all the workers read) and the maps are written by the main process. The script of
 `Analysis/` opens the files lazily in the main process and lets the workers write the file; under a distributed client that leaves the netCDF lock of a worker locked now and then (xarray's
@@ -660,7 +689,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 import xarray as xr
 
-root = "/pscratch/sd/f/feng045/E3SM_polun/ne120_remap_0.1deg/mcs_tbpf/2009"      # root_path of the run
+root = "/path/to/ne120_remap_0.1deg/mcs_tbpf/2009"           # root_path of the run
 stats = f"{root}/stats"                                                         # trackpcp_outdir (default: stats_outpath)
 tag = "20090101.0000_20100101.0000"                                             # <startdate>_<enddate> of the run
 pix_file = f"{stats}/trackpcp_pixels_{tag}.parquet"
@@ -734,6 +763,7 @@ the year of the pixel table is 0.015 % above the sum of the 12 monthly maps unti
 | `run_dense_netcdf` | `True` (a config without the key: on for `stats_format: rows` in the run that does `speed`) | the dense netCDF file of the final statistics, `stats/mcs_tracks_final_<dates>.nc`: the file that most users and the old pipeline expect; the step after `speed` |
 | `dense_netcdf_block_tracks`, `dense_netcdf_variables` | `4000`, `null` | tracks built and written at a time (the memory of the step: 6.5 GB for the IMERG year; the time does not depend on it) and the `[tracks, times]` variables to write (`null` = all) |
 | `run_rainmap`, `run_trackpcp` | `True`, `False` | the optional steps after `speed` |
+| `monthly_min_coverage` | `0.8` (not in the template) | the share of a calendar month that the period must cover for its last month to get a monthly rain map or class map ([Rain maps](#rain-maps-and-the-accumulation-along-the-tracks)); `0` keeps every month |
 | `speed_max_nan_pair_fraction` | `0.05` (a config without the key or with `null`: 0.05) | the largest share of the measured feature pairs (a track in two pixel files) that may have no measurable movement before `speed` stops with an error. A pair has none when the track occupies a single row or column of the grid in both files (empty bounding box) or when the largest values of the correlation map are tied (no pixel above its 99.5 % quantile, e.g. a field that is constant over blocks of pixels, as in the E3SM output regridded from 25 / 100 km): no correlation peak, its movement is NaN, it is logged, and the counts are the attributes `speed_pairs_measured` and `speed_pairs_without_movement` of the final statistics (and of the dense file). `0`: stop if any pair has none; `1`: never stop; a value outside 0 - 1 stops the step at its start. Before this key such a pair stopped the step with an `IndexError` (np.quantile of the empty correlation map). The tied maximum was a silent case before 2026-11-17: the pair got a huge lag (cast of NaN to int) that `max_speed_thresh` removed and the filter interpolated, with a direction of exactly 45 degrees (0.05 % of the measured pairs in the E3SM ne30 year at 2 mm/h, none at 10 mm/h) |
 | `run_remap`, `remap` | `False`, a block | remap the raw model output first ([The remap step](#the-remap-step)) |
 | `run_preprocess`, `run_remap_healpix`, `run_regrid_mask` | `False` | the optional steps of the WRF and HEALPix workflows (no output check: they run when their flag is on and are never skipped) |
