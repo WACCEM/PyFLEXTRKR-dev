@@ -60,17 +60,72 @@ LIFECYCLE_LINE_VARNAMES = ("conv_diameter_sum", "conv_majoraxis")
 # ---------------------------------------------------------------------------
 
 def _steps_from_hours(hours, time_resolution):
-    """Convert an hour duration to a (minimum 1) number of time steps."""
+    """
+    Convert an hour duration to a number of time steps, at least 1.
+
+    Args:
+        hours: float
+            Duration [hour].
+        time_resolution: float
+            Nominal time step of the data [hour].
+
+    Returns:
+        steps: int
+            round(hours / time_resolution), at least 1.
+    """
     return max(1, int(round(hours / time_resolution)))
 
 
+def gap_steps_from_hours(gap_hour, time_resolution):
+    """
+    The longest gap that is bridged [time steps]: 0 (no bridging) for a gap of 0 or less, otherwise the gap rounded to whole steps and at
+    least one step, so that a positive gap shorter than half a step (e.g. 0.4 h with hourly data) still bridges one missing step, as before
+    the 0 = off option, and does not silently turn bridging off.
+
+    Args:
+        gap_hour: float
+            mcs_gap_hour or mcs_lifecycle_gap_hour of the config [hour]; 0 or less: no bridging.
+        time_resolution: float
+            Nominal time step of the data [hour].
+
+    Returns:
+        steps: int
+            0 if gap_hour <= 0, otherwise max(1, round(gap_hour / time_resolution)).
+    """
+    return 0 if gap_hour <= 0 else _steps_from_hours(gap_hour, time_resolution)
+
+
 def _lag_hours(hours, time_resolution):
-    """A lag [hour] rounded to whole steps of the nominal resolution; 0 stays 0 (no lag), any other value is at least one step."""
+    """
+    A lag [hour] rounded to whole steps of the nominal resolution; 0 stays 0 (no lag), any other value is at least one step.
+
+    Args:
+        hours: float
+            Lag of the config [hour]; 0 or less: no lag.
+        time_resolution: float
+            Nominal time step of the data [hour].
+
+    Returns:
+        lag: float
+            The lag as applied [hour], a whole number of steps.
+    """
     return 0.0 if hours <= 0 else _steps_from_hours(hours, time_resolution) * time_resolution
 
 
 def lifecycle_method(params):
-    """The staging method of a params dict ('single' or 'episodes'; a dict without the key is the earlier 'episodes')."""
+    """
+    The staging method of a params dict ('single' or 'episodes'; a dict without the key is the earlier 'episodes').
+
+    Args:
+        params: dictionary
+            Lifecycle parameters (the mcs_lifecycle_* keys of the config).
+
+    Returns:
+        method: string
+
+    Raises:
+        ValueError: mcs_lifecycle_method is not one of LIFECYCLE_METHODS.
+    """
     method = params.get('mcs_lifecycle_method', 'episodes')
     if method not in LIFECYCLE_METHODS:
         raise ValueError(f"mcs_lifecycle_method '{method}' is not one of {list(LIFECYCLE_METHODS)}")
@@ -78,7 +133,19 @@ def lifecycle_method(params):
 
 
 def lifecycle_line_varname(params):
-    """The statistics variable that is the line series of the staging (a dict without the key: conv_majoraxis, the earlier one)."""
+    """
+    The statistics variable that is the line series of the staging (a dict without the key: conv_majoraxis, the earlier one).
+
+    Args:
+        params: dictionary
+            Lifecycle parameters (the mcs_lifecycle_* keys of the config).
+
+    Returns:
+        varname: string
+
+    Raises:
+        ValueError: mcs_lifecycle_line_method is not one of LIFECYCLE_LINE_VARNAMES.
+    """
     name = params.get('mcs_lifecycle_line_method', 'conv_majoraxis')
     if name not in LIFECYCLE_LINE_VARNAMES:
         raise ValueError(f"mcs_lifecycle_line_method '{name}' is not one of {list(LIFECYCLE_LINE_VARNAMES)}")
@@ -86,18 +153,47 @@ def lifecycle_line_varname(params):
 
 
 def n_lifecycle_stages(params):
-    """Number of stages of a method: 6 for 'single' (with redeveloping), 5 for 'episodes' (the columns of lifecycle_index)."""
+    """
+    Number of stages of a method: 6 for 'single' (with redeveloping), 5 for 'episodes' (the columns of lifecycle_index).
+
+    Args:
+        params: dictionary
+            Lifecycle parameters (the mcs_lifecycle_* keys of the config).
+
+    Returns:
+        n: int
+    """
     return 6 if lifecycle_method(params) == 'single' else 5
 
 
 def count_runs(stage, code):
-    """Number of separate runs of one stage code in a stage array."""
+    """
+    Number of separate runs of one stage code in a stage array.
+
+    Args:
+        stage: array-like of int
+            Stage of each sample.
+        code: int
+            Stage code.
+
+    Returns:
+        n: int
+    """
     s = np.asarray(stage) == code
     return int(np.sum(s[1:] & ~s[:-1]) + int(s[0])) if s.size else 0
 
 
 def mature_segments(stage):
-    """Number of separate mature runs of a stage array: 0 = none, 1 = one lifecycle, 2 or more = restarts (decay or redeveloping between)."""
+    """
+    Number of separate mature runs of a stage array: 0 = none, 1 = one lifecycle, 2 or more = restarts (decay or redeveloping between).
+
+    Args:
+        stage: array-like of int
+            Stage of each sample.
+
+    Returns:
+        n: int
+    """
     return count_runs(stage, STAGE_MATURE)
 
 
@@ -176,7 +272,7 @@ def effective_constants(params, time_resolution):
     single = lifecycle_method(params) == 'single'
     return {
         "time_resolution_hour": time_resolution,
-        "gap_hour": params['mcs_lifecycle_gap_hour'] if single else _steps_from_hours(params['mcs_lifecycle_gap_hour'], time_resolution) * time_resolution,
+        "gap_hour": params['mcs_lifecycle_gap_hour'] if single else gap_steps_from_hours(params['mcs_lifecycle_gap_hour'], time_resolution) * time_resolution,
         "genesis_lag_hour": _lag_hours(params['mcs_lifecycle_genesis_lag_hour'], time_resolution),
         "mature_lag_hour": _lag_hours(params['mcs_lifecycle_mature_lag_hour'], time_resolution),
         "smooth_hour": smooth_hour, "smooth_samples": smooth_samples,
@@ -184,7 +280,17 @@ def effective_constants(params, time_resolution):
 
 
 def effective_constants_text(params, time_resolution):
-    """One line for the log: the method, the constants of effective_constants and whether the smoothing does anything."""
+    """
+    One line for the log and the global attributes of the statistics: the lifecycle method, the time constants as the staging applies them
+    (effective_constants) and whether the smoothing does anything.
+
+    Args:
+        params: dict, see classify_lifecycle.
+        time_resolution: float [hour], nominal time step of the data.
+
+    Returns:
+        text: string
+    """
     c = effective_constants(params, time_resolution)
     smooth = (f"running median {c['smooth_hour']:g} h = {c['smooth_samples']} sample(s)" +
               (" (no smoothing)" if c['smooth_samples'] < 3 else ""))
@@ -329,7 +435,20 @@ def running_median(values, time_hours, window_hours, skipna=False):
 
 
 def _time_axis(time_hours, n, time_resolution):
-    """Sample times [hour] as a strictly increasing float array; a regular axis if none/invalid is given."""
+    """
+    Sample times [hour] as a strictly increasing float array; a regular axis (with a warning) if none or an invalid one is given.
+
+    Args:
+        time_hours: array-like or None
+            Sample times [hour].
+        n: int
+            Number of samples.
+        time_resolution: float
+            Nominal time step [hour] of the regular axis.
+
+    Returns:
+        t: numpy array [n] of float
+    """
     if time_hours is not None:
         t = np.asarray(time_hours, dtype=float)
         if t.shape == (n,) and np.all(np.isfinite(t)) and np.all(np.diff(t) > 0):
@@ -411,7 +530,15 @@ def _line_episodes(t, line_idx, gap_hour, time_resolution):
 
 
 def _false_runs(mask):
-    """(first, last) index pairs of the runs of False in a bool array that have True on both sides."""
+    """
+    (first, last) index pairs of the runs of False in a bool array that have True on both sides.
+
+    Args:
+        mask: array-like of bool
+
+    Returns:
+        runs: list of (int, int)
+    """
     runs, n, i = [], len(mask), 0
     while i < n:
         if mask[i]:
@@ -604,10 +731,9 @@ def classify_lifecycle(conv_area, conv_majoraxis, strat_area, time_resolution, p
     sf_floor = stratiform_floor(strat_area, params)
     S = Lf & (strat_area > 0) & (strat_area >= sf_floor)
 
-    # Constants in hours, rounded to whole steps of the nominal resolution (0 disables gap bridging),
+    # Constants in hours, rounded to whole steps of the nominal resolution (0 disables gap bridging, a positive gap is at least one step),
     # then compared with the real time axis; a quarter step of tolerance absorbs round-off of the time axis
-    gap_hour = params['mcs_lifecycle_gap_hour']
-    gap_h = 0.0 if gap_hour <= 0 else int(round(gap_hour / time_resolution)) * time_resolution
+    gap_h = gap_steps_from_hours(params['mcs_lifecycle_gap_hour'], time_resolution) * time_resolution
     genesis_lag_h = _lag_hours(params['mcs_lifecycle_genesis_lag_hour'], time_resolution)
     mature_lag_h = _lag_hours(params['mcs_lifecycle_mature_lag_hour'], time_resolution)
     tol = 0.25 * time_resolution

@@ -25,7 +25,7 @@ import xarray as xr
 
 from pyflextrkr.ft_utilities import load_sparse_trackstats
 from pyflextrkr.smooth_trajectory import smooth_trajectory
-from pyflextrkr.mcs_lifecycle import _steps_from_hours, LIFECYCLE_METHODS, LIFECYCLE_LINE_VARNAMES
+from pyflextrkr.mcs_lifecycle import gap_steps_from_hours, LIFECYCLE_METHODS, LIFECYCLE_LINE_VARNAMES
 
 # Feature class codes. MCS is decided first; the other three are mutually exclusive and cover every feature:
 # stratiform = no convective cell, single cell = one cell (with or without stratiform), multi cell = two or more cells.
@@ -91,8 +91,8 @@ def _mcs_periods(meets_criteria, basetime, time_resolution, params):
     """
     mcs_status = np.zeros(len(meets_criteria), dtype=np.int16)
     idx = np.where(meets_criteria)[0]
-    gap_hour = params['mcs_gap_hour']
-    gap_steps = 0 if gap_hour <= 0 else int(round(gap_hour / time_resolution))
+    # The longest gap bridged [steps]: 0 = none, a positive mcs_gap_hour is at least one step
+    gap_steps = gap_steps_from_hours(params['mcs_gap_hour'], time_resolution)
 
     is_mcs = False
     for group in group_contiguous_indices(idx, gap_steps):
@@ -352,6 +352,16 @@ def release_noncoexisting_fragments(
     valid_cache = {}
 
     def _valid_times(i):
+        """
+        The valid base times of track i (not 0, not NaN), computed once and kept.
+
+        Args:
+            i: int
+                Track index.
+
+        Returns:
+            times: numpy array of float
+        """
         if i not in valid_cache:
             row = basetime_full[i, :]
             valid_cache[i] = row[(row != 0) & (~np.isnan(row))]
@@ -552,7 +562,15 @@ def classify_track_class(feature_class, fillval=-9999):
 # ---------------------------------------------------------------------------
 
 def _class_list(value):
-    """A list of track_class values (ints) from a config value; None = every class."""
+    """
+    A list of track_class values (ints) from a config value; None = every class.
+
+    Args:
+        value: int, list of int or None
+
+    Returns:
+        classes: list of int or None
+    """
     if value is None:
         return None
     values = [value] if np.isscalar(value) else list(value)
@@ -561,8 +579,16 @@ def _class_list(value):
 
 def mcs_params_from_config(config):
     """
-    MCS criteria and lifecycle staging parameters from the config, with their defaults (shared by
-    identifymcs_radar and regionprops_driver).
+    MCS criteria and lifecycle staging parameters from the config, with their defaults (shared by identifymcs_radar and
+    regionprops_driver).
+
+    Args:
+        config: dictionary
+            Loaded config (the mcs_* and mcs_lifecycle_* keys).
+
+    Returns:
+        params: dictionary
+            The criteria and the staging parameters, with their defaults.
     """
     # MCS size criterion: mcs_size_method 'conv_diameter_sum' (the default: the sum of the circular-equivalent diameters of the
     # convective cells of the feature) or 'majoraxis' (the major axis of the whole feature, the earlier definition).

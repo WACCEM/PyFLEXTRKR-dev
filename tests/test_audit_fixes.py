@@ -252,3 +252,24 @@ def test_link_period_folders_refuses_self_overwrite(tmp_path):
     with pytest.raises(SystemExit):
         link_folders(str(src), [str(src)])
     assert (src / "cloudid_20200101_000000.nc").read_text() == "dummy"
+
+
+def test_a_positive_gap_shorter_than_half_a_step_still_bridges_one_step():
+    """A positive mcs_gap_hour is at least one step (0.4 h with hourly data bridges one missing hour); the log text reports the gap applied."""
+    from pyflextrkr.mcs_lifecycle import effective_constants, gap_steps_from_hours
+    assert [gap_steps_from_hours(g, 1.0) for g in (0.0, -1.0, 0.4, 1.0, 1.6)] == [0, 0, 1, 1, 2]
+    assert gap_steps_from_hours(0.4, 5 / 60) == 5                                     # 5-min data: 0.4 h = 24 min, rounded to 25 min
+    # Hourly data, one missing hour between 4 hours that meet the criteria: one MCS period of 5 hours with mcs_gap_hour 0.4 (the gap
+    # counts in the duration; the status flags the times that meet the criteria)
+    dt = 1.0
+    basetime = np.arange(5, dtype=float) * 3600.0
+    meets = np.array([True, True, False, True, True])
+    status, is_mcs = _mcs_periods(meets, basetime, dt, {"mcs_gap_hour": 0.4, "mcs_duration_thresh": 5.0})
+    assert is_mcs and status.tolist() == [1, 1, 0, 1, 1]
+    status, is_mcs = _mcs_periods(meets, basetime, dt, {"mcs_gap_hour": 0.0, "mcs_duration_thresh": 5.0})
+    assert not is_mcs
+    # The constants of the log and of the attributes are those applied: 0 stays 0, 0.4 h is one step
+    params = {"mcs_lifecycle_method": "episodes", "mcs_lifecycle_gap_hour": 0.0, "mcs_lifecycle_genesis_lag_hour": 0.0,
+              "mcs_lifecycle_mature_lag_hour": 0.0}
+    assert effective_constants(params, dt)["gap_hour"] == 0.0
+    assert effective_constants(dict(params, mcs_lifecycle_gap_hour=0.4), dt)["gap_hour"] == 1.0
