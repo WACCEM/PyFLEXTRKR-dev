@@ -18,6 +18,13 @@ xarray's file handling crosses to a worker here, and the files are read by all t
     <stats_outpath>monthly/mcs_rainmap_<YYYYMM>.nc      precipitation, mcs_precipitation [mm], mcs_precipitation_count,
                                                         mcs_cloud_count [hours], ntimes, latitude, longitude
 
+The precipitation of the pixel-level files is a rate [mm/h]. Each file stands for one time step of datatimeresolution hours (the config), so the
+sums over the files are multiplied by datatimeresolution: the totals are in mm and the counts in hours for any time step (30-min IMERG, 3-hourly
+model output, ...); for hourly data the factor is 1 and the files are those of Analysis/calc_tbpf_mcs_monthly_rainmap.py. The time step of the
+files of a month (from the times in their names) must match datatimeresolution, and a precipitation that is not a rate per hour is refused, so
+that a wrong time step cannot silently scale the maps. Every file has the attributes time_resolution_hour and time_coverage (the fraction of the
+time steps of the calendar month that have a pixel-level file).
+
 Author: Zhe Feng | zhe.feng@pnnl.gov
 """
 import calendar
@@ -25,6 +32,7 @@ import datetime
 import glob
 import logging
 import os
+import re
 import time
 
 import dask
@@ -35,6 +43,101 @@ import xarray as xr
 from pyflextrkr.trackpcp_driver import months_of_period
 
 PCP_VARNAME = "precipitation"
+# Units of the precipitation rate per hour that the pixel-level files may have (PyFLEXTRKR writes "mm/h")
+RATE_PER_HOUR_UNITS = {"mm/h", "mm/hr", "mm/hour", "mm h-1", "mm hr-1", "mm h^-1", "mm h**-1", "mm hour-1", "mm/h-1"}
+# Relative tolerance between datatimeresolution and the time step of the pixel-level files of a month
+TIME_STEP_TOLERANCE = 0.01
+
+
+def time_resolution_hours(config):
+    """
+    The time step of the data [hours]: datatimeresolution of the config, which is required (no default is assumed).
+
+    Args:
+        config: dictionary
+            Loaded config (datatimeresolution [hours]).
+
+    Returns:
+        dt: float
+            Time step [hours], positive.
+
+    Raises:
+        ValueError: datatimeresolution is missing, not a number or not positive.
+    """
+    value = config.get("datatimeresolution")
+    try:
+        dt = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"rainmap needs datatimeresolution (the time step of the data in hours) in the config, not {value!r}")
+    if not dt > 0:
+        raise ValueError(f"datatimeresolution must be positive, not {dt}")
+    return dt
+
+
+def file_times(files):
+    """
+    The times of the pixel-level files from their names (<base><yyyymmdd>_<hhmmss>.nc), as Epoch seconds.
+
+    Args:
+        files: list of strings
+            Pixel-level file names.
+
+    Returns:
+        times: numpy array of float
+            Epoch seconds (UTC); NaN for a name without a date.
+    """
+    times = []
+    # Loop over the files: the last <yyyymmdd>_<hhmmss> of the name
+    for path in files:
+        match = re.search(r"(\d{8})_(\d{6})\.nc$", os.path.basename(path))
+        if match is None:
+            times.append(np.nan)
+            continue
+        stamp = datetime.datetime.strptime(match.group(1) + match.group(2), "%Y%m%d%H%M%S")
+        times.append(float(calendar.timegm(stamp.timetuple())))
+    return np.array(times, dtype=float)
+
+
+def check_time_step(files, dt_hours):
+    """
+    Check that the pixel-level files of a month are dt_hours apart (the median spacing of their times, so that a few missing files do not matter).
+
+    Args:
+        files: list of strings
+            Pixel-level files of the month, in time order.
+        dt_hours: float
+            datatimeresolution [hours].
+
+    Raises:
+        ValueError: the median spacing of the files differs from dt_hours by more than TIME_STEP_TOLERANCE (relative).
+    """
+    times = file_times(files)
+    times = times[np.isfinite(times)]
+    # One file (or none with a date in its name) has no spacing to check
+    if times.size < 2:
+        return
+    step_hours = float(np.median(np.diff(np.sort(times)))) / 3600.0
+    if abs(step_hours - dt_hours) > TIME_STEP_TOLERANCE * dt_hours:
+        raise ValueError(f"The pixel-level files are {step_hours:g} h apart (median) but datatimeresolution is {dt_hours:g} h: the monthly sums "
+                         f"would be scaled wrongly. Set datatimeresolution to the time step of the data.")
+
+
+def check_rate_units(units):
+    """
+    Check that the precipitation of the pixel-level files is a rate per hour (the maps multiply it by the time step in hours).
+
+    Args:
+        units: string or None
+            The units attribute of the precipitation variable; None (no attribute) is taken as mm/h, the units PyFLEXTRKR writes.
+
+    Raises:
+        ValueError: the units are not those of a rate in mm per hour.
+    """
+    if units is None:
+        logging.getLogger(__name__).warning("The precipitation of the pixel-level files has no units attribute: taken as mm/h")
+        return
+    if " ".join(str(units).lower().split()) not in RATE_PER_HOUR_UNITS:
+        raise ValueError(f"The precipitation of the pixel-level files is in {units!r}: the rain maps need a rate in mm/h")
 
 
 def rainmap_dir(config):
@@ -150,13 +253,14 @@ def lazy_fields_of_month(mcsfiles, pcp_varname=PCP_VARNAME):
     Returns:
         fields: dictionary
             cloud, pcp, precip: DataArrays [time, lat, lon] (lazy); lat, lon: 1D arrays; longitude, latitude: DataArrays [lat, lon] of
-            the first file (with their attributes).
+            the first file (with their attributes); pcp_units: the units attribute of the precipitation (None if it has none).
     """
     # The grid, the 2D coordinates and the dtype of the precipitation from the first file
     with xr.open_dataset(mcsfiles[0]) as d0:
         lat, lon = d0["lat"].values, d0["lon"].values
         ny, nx = lat.size, lon.size
         pcp_dtype = d0[pcp_varname].dtype
+        pcp_units = d0[pcp_varname].attrs.get("units")
         longitude, latitude = (d0[name].isel(time=0) if "time" in d0[name].dims else d0[name] for name in ("longitude", "latitude"))
         longitude, latitude = longitude.load(), latitude.load()
     # One task per file (three fields each), one chunk per file and field
@@ -167,7 +271,7 @@ def lazy_fields_of_month(mcsfiles, pcp_varname=PCP_VARNAME):
     for i, (name, dtype) in enumerate((("cloud", bool), ("pcp", bool), ("precip", pcp_dtype))):
         chunks = [da.from_delayed(p[i], shape=(1, ny, nx), dtype=dtype) for p in parts]
         fields[name] = xr.DataArray(da.concatenate(chunks, axis=0), dims=dims)
-    fields.update(lat=lat, lon=lon, longitude=longitude, latitude=latitude)
+    fields.update(lat=lat, lon=lon, longitude=longitude, latitude=latitude, pcp_units=pcp_units)
     return fields
 
 
@@ -196,22 +300,30 @@ def compute_monthly_rainmap(config, year, month):
         return None
     os.makedirs(rainmap_dir(config), exist_ok=True)
     t0 = time.time()
+    # The time step of the data [hours], checked against the spacing of the files (no time step is assumed)
+    dt_hours = time_resolution_hours(config)
+    check_time_step(mcsfiles, dt_hours)
 
     #########################################################################
     # The files of the month, one chunk per file (read by the tasks)
     #########################################################################
     fields = lazy_fields_of_month(mcsfiles, PCP_VARNAME)
     cloud, pcp, precip = fields["cloud"], fields["pcp"], fields["precip"]
+    check_rate_units(fields["pcp_units"])
     ntimes = cloud.sizes["time"]
+    # The fraction of the time steps of the calendar month that have a file
+    month_hours = calendar.monthrange(int(year), int(month))[1] * 24.0
+    time_coverage = min(1.0, ntimes * dt_hours / month_hours)
     longitude, latitude = fields["longitude"], fields["latitude"]
 
     #########################################################################
-    # The maps (the graph; nothing is calculated before the file is written)
+    # The maps (the graph; nothing is calculated before the file is written): sums over the files times the time step, so that the
+    # rates [mm/h] become depths [mm] and the numbers of files become hours
     #########################################################################
-    mcscloudct = cloud.sum(dim="time")
-    mcsprecip = precip.where(cloud).sum(dim="time")
-    totprecip = precip.sum(dim="time")
-    mcspcpct = pcp.sum(dim="time")
+    mcscloudct = cloud.sum(dim="time") * dt_hours
+    mcsprecip = precip.where(cloud).sum(dim="time") * dt_hours
+    totprecip = precip.sum(dim="time") * dt_hours
+    mcspcpct = pcp.sum(dim="time") * dt_hours
     # The time of the month: the first second of it, in Epoch time
     months = np.zeros(1, dtype=int)
     months[0] = calendar.timegm(datetime.datetime(int(year), int(month), 1, 0, 0, 0).timetuple())
@@ -229,7 +341,8 @@ def compute_monthly_rainmap(config, year, month):
         "ntimes": (["time"], xr.DataArray(ntimes).expand_dims("time", axis=0).data),
     }
     coord_dict = {"time": (["time"], months), "lat": (["lat"], fields["lat"]), "lon": (["lon"], fields["lon"])}
-    gattr_dict = {"title": "MCS precipitation accumulation", "contact": "Zhe Feng, zhe.feng@pnnl.gov", "created_on": time.ctime(time.time())}
+    gattr_dict = {"title": "MCS precipitation accumulation", "contact": "Zhe Feng, zhe.feng@pnnl.gov", "created_on": time.ctime(time.time()),
+                  "time_resolution_hour": dt_hours, "time_coverage": time_coverage}
     dsout = xr.Dataset(var_dict, coords=coord_dict, attrs=gattr_dict)
     attrs = {
         "time": {"long_name": "Epoch Time (since 1970-01-01T00:00:00)", "units": "Seconds since 1970-1-1 0:00:00 0:00"},
@@ -253,7 +366,7 @@ def compute_monthly_rainmap(config, year, month):
     if os.path.isfile(outfile):
         os.remove(outfile)
     dsout.to_netcdf(path=outfile, mode="w", format="NETCDF4", unlimited_dims="time", encoding=encoding)
-    logger.info(f"{outfile}: {ntimes} files, {time.time() - t0:.0f} s")
+    logger.info(f"{outfile}: {ntimes} files of {dt_hours:g} h ({time_coverage:.0%} of the month), {time.time() - t0:.0f} s")
     return outfile
 
 

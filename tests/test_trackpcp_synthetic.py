@@ -501,6 +501,18 @@ def test_months_of_period_steps_and_settings():
     assert D.months_of_period({"start_basetime": t(2025, 1, 1), "end_basetime": t(2026, 1, 1)}) == [(2025, m) for m in range(1, 13)]
     assert D.months_of_period({"start_basetime": t(2025, 11, 20, 6), "end_basetime": t(2026, 2, 1)}) == [(2025, 11), (2025, 12), (2026, 1)]
     assert D.months_of_period({"start_basetime": t(2025, 5, 1), "end_basetime": t(2025, 5, 1, 3)}) == [(2025, 5)]
+    # a trailing sliver after complete months (the 30 min of --seam-offset-minutes 30) has no monthly file; 0 keeps it
+    year_and_seam = {"start_basetime": t(2025, 1, 1), "end_basetime": t(2026, 1, 1, 0, 30)}
+    assert D.months_of_period(year_and_seam) == [(2025, m) for m in range(1, 13)]
+    assert D.months_of_period(dict(year_and_seam, monthly_min_coverage=0))[-1] == (2026, 1)
+    # a trailing month covered at least monthly_min_coverage (default 0.8) is kept, less is not
+    assert D.months_of_period({"start_basetime": t(2025, 1, 1), "end_basetime": t(2025, 6, 26)})[-1] == (2025, 6)
+    assert D.months_of_period({"start_basetime": t(2025, 1, 1), "end_basetime": t(2025, 6, 15)})[-1] == (2025, 5)
+    assert D.months_of_period({"start_basetime": t(2025, 1, 1), "end_basetime": t(2025, 6, 15), "monthly_min_coverage": 0.4})[-1] == (2025, 6)
+    # a short period without a complete month (the demos) keeps every month it touches
+    assert D.months_of_period({"start_basetime": t(2025, 1, 31, 21), "end_basetime": t(2025, 2, 1, 3)}) == [(2025, 1), (2025, 2)]
+    with pytest.raises(ValueError, match="monthly_min_coverage"):
+        D.months_of_period(dict(year_and_seam, monthly_min_coverage=1.5))
     assert D.trackpcp_step_list({}) == [1, 2, 3] and D.trackpcp_step_list({"trackpcp_steps": [3, 1, 3]}) == [1, 3]
     for bad in ([4], [0, 1], ["x"]):
         with pytest.raises((ValueError, TypeError)):

@@ -55,7 +55,18 @@ MAX_BAD_FRACTION = 0.05
 # Settings, tracks, windows
 ########################################################################################################################
 def settings(config):
-    """The trackpcp_* keys with their defaults."""
+    """
+    The trackpcp_* keys of the config with their defaults, as one dictionary of settings of the step.
+
+    Args:
+        config: dictionary
+            Loaded config (the trackpcp_* keys; mcsrobust_filebase, pixeltracking_filebase and stats_outpath as defaults).
+
+    Returns:
+        S: dictionary
+            Settings by short name (time_match, window_sec, stats_filebase, outdir, classes, period (start, end) [Epoch seconds] or
+            None, ...), the output folder with a trailing slash.
+    """
     g = config.get
     S = {
         "time_match": g("trackpcp_time_match", "prior"),
@@ -94,6 +105,16 @@ def settings(config):
     if g("trackpcp_start", None) is not None or g("trackpcp_end", None) is not None:
         from pyflextrkr.ft_utilities import get_basetime_from_string
         def date_string(v):                    # YAML reads an unquoted 20250513.0000 as a float
+            """
+            A date of the config as a string: YAML reads an unquoted 20250513.0000 as a float.
+
+            Args:
+                v: string or float
+                    trackpcp_start or trackpcp_end.
+
+            Returns:
+                date: string 'YYYYMMDD.HHMM'
+            """
             return f"{v:.4f}" if isinstance(v, float) else str(v)
         t0 = get_basetime_from_string(date_string(g("trackpcp_start", config["startdate"])))
         t1 = get_basetime_from_string(date_string(g("trackpcp_end", config["enddate"])))
@@ -105,7 +126,18 @@ def settings(config):
 
 
 def stats_file_name(config, S):
-    """The track statistics file of the run: the dense netCDF name (a row folder of the same name with .rows may be all there is)."""
+    """
+    The track statistics file of the run: the dense netCDF name (a row folder of the same name with .rows may be all there is).
+
+    Args:
+        config: dictionary
+            Loaded config of the run.
+        S: dictionary
+            Settings of the step (settings(config)).
+
+    Returns:
+        path: string
+    """
     return f"{config['stats_outpath']}{S['stats_filebase']}{config['startdate']}_{config['enddate']}.nc"
 
 
@@ -119,40 +151,124 @@ def track_precip_file(config, S):
 
 
 def pixel_accum_files(config, S):
-    """Step 2 outputs: the pixel table, the metrics table (Parquet) and the grid file."""
+    """
+    Step 2 outputs: the pixel table, the metrics table (Parquet) and the grid file.
+
+    Args:
+        config: dictionary
+            Loaded config of the run.
+        S: dictionary
+            Settings of the step (settings(config)).
+
+    Returns:
+        files: list of 3 strings
+    """
     tag = f"{config['startdate']}_{config['enddate']}"
     return [f"{S['outdir']}trackpcp_pixels_{tag}.parquet", f"{S['outdir']}trackpcp_metrics_{tag}.parquet", f"{S['outdir']}trackpcp_grid.nc"]
 
 
 def classmap_file(config, S, year=None, month=None):
-    """Step 3 output: one file for the tracking period, or for one calendar month (year, month)."""
+    """
+    Step 3 output: one file for the tracking period, or for one calendar month (year, month).
+
+    Args:
+        config: dictionary
+            Loaded config of the run.
+        S: dictionary
+            Settings of the step (settings(config)).
+        year: int (default: None)
+            Year of a monthly file; None: the file of the period.
+        month: int (default: None)
+            Month (1 to 12) of a monthly file.
+
+    Returns:
+        path: string
+    """
     tag = f"{year}{int(month):02d}" if year is not None else f"{config['startdate']}_{config['enddate']}"
     return f"{S['outdir']}trackpcp_classmaps_{tag}.nc"
 
 
+# Default of monthly_min_coverage: the fraction of a calendar month that the tracking period must cover for its trailing month to get a monthly file
+MONTHLY_MIN_COVERAGE = 0.8
+
+
 def months_of_period(config):
     """
-    The calendar months that the tracking period [start_basetime, end_basetime) touches.
+    The calendar months that the tracking period [start_basetime, end_basetime) touches, without a trailing sliver of a month.
+
+    A period that contains at least one complete calendar month (a campaign) ends with a month that it covers only partly when its end is not the
+    first second of a month, e.g. 00:30 on 1 January after a year with --seam-offset-minutes 30 of the campaign generator, or a run that stops on
+    15 June. A monthly file of such a trailing month is not representative of the month, so that month is left out when the period covers less
+    than monthly_min_coverage of it (default MONTHLY_MIN_COVERAGE = 0.8: about 24 of 30 days; files missing inside the covered part do not count
+    against it). Shorter periods (no complete month, e.g. the demos and tests of a few days) keep all the months they touch, and so does a first
+    month that starts late (a run that starts mid-month).
 
     Args:
         config: dictionary
-            Loaded config (start_basetime, end_basetime [Epoch seconds]; the end is not part of the period).
+            Loaded config (start_basetime, end_basetime [Epoch seconds]; the end is not part of the period; optional monthly_min_coverage,
+            a fraction 0 to 1, default MONTHLY_MIN_COVERAGE; 0 keeps every month).
 
     Returns:
         months: list of (year, month), in time order
     """
     import datetime
-    t0 = datetime.datetime.fromtimestamp(float(config["start_basetime"]), datetime.timezone.utc)
-    t1 = datetime.datetime.fromtimestamp(float(config["end_basetime"]), datetime.timezone.utc)
+    logger = logging.getLogger(__name__)
+    utc = datetime.timezone.utc
+    t0 = datetime.datetime.fromtimestamp(float(config["start_basetime"]), utc)
+    t1 = datetime.datetime.fromtimestamp(float(config["end_basetime"]), utc)
+
+    def month_bounds(year, month):
+        """
+        First second of the month and of the next month (UTC).
+
+        Args:
+            year: int
+            month: int
+                1 to 12.
+
+        Returns:
+            start, end: datetime.datetime (UTC)
+        """
+        start = datetime.datetime(year, month, 1, tzinfo=utc)
+        end = datetime.datetime(year + (month == 12), 1 if month == 12 else month + 1, 1, tzinfo=utc)
+        return start, end
+
+    # Every month that the period touches
     months, (y, m) = [], (t0.year, t0.month)
-    while datetime.datetime(y, m, 1, tzinfo=datetime.timezone.utc) < t1:
+    while datetime.datetime(y, m, 1, tzinfo=utc) < t1:
         months.append((y, m))
         y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+
+    # Leave out a trailing sliver when the period has at least one complete month
+    min_coverage = float(config.get("monthly_min_coverage", MONTHLY_MIN_COVERAGE))
+    if not 0.0 <= min_coverage <= 1.0:
+        raise ValueError(f"monthly_min_coverage must be between 0 and 1, not {min_coverage}")
+    if len(months) > 1 and min_coverage > 0:
+        n_complete = sum(1 for ym in months if month_bounds(*ym)[0] >= t0 and month_bounds(*ym)[1] <= t1)
+        last_start, last_end = month_bounds(*months[-1])
+        coverage = (min(t1, last_end) - last_start).total_seconds() / (last_end - last_start).total_seconds()
+        if n_complete >= 1 and coverage < min_coverage:
+            logger.warning(f"The period covers {coverage:.1%} of {months[-1][0]}-{months[-1][1]:02d} (less than monthly_min_coverage "
+                           f"{min_coverage:g}): no monthly file for that month")
+            months = months[:-1]
     return months
 
 
 def trackpcp_step_list(config):
-    """The steps of the pipeline step trackpcp: trackpcp_steps (default [1, 2, 3]); ValueError for a value other than 1, 2, 3."""
+    """
+    The steps of the pipeline step trackpcp.
+
+    Args:
+        config: dictionary
+            Loaded config (optional trackpcp_steps, default [1, 2, 3]).
+
+    Returns:
+        steps: list of int
+            Sorted unique steps, each 1, 2 or 3.
+
+    Raises:
+        ValueError: a value other than 1, 2, 3, or an empty list.
+    """
     steps = [int(v) for v in config.get("trackpcp_steps", None) or [1, 2, 3]]
     if not steps or any(v not in (1, 2, 3) for v in steps):
         raise ValueError(f"trackpcp_steps must be a list of 1, 2 and 3, not {config.get('trackpcp_steps')!r}")
@@ -160,7 +276,20 @@ def trackpcp_step_list(config):
 
 
 def classmaps_by(config):
-    """trackpcp_classmaps_by: 'period' (default, one class-map file) or 'month' (one file per calendar month); ValueError otherwise."""
+    """
+    How the class maps of step 3 are split.
+
+    Args:
+        config: dictionary
+            Loaded config (optional trackpcp_classmaps_by: 'period', the default, one class-map file; or 'month', one file per calendar month).
+
+    Returns:
+        by: string
+            'period' or 'month'.
+
+    Raises:
+        ValueError: any other value.
+    """
     by = config.get("trackpcp_classmaps_by", "period")
     if by not in ("period", "month"):
         raise ValueError(f"trackpcp_classmaps_by must be 'period' or 'month', not {by!r}")
@@ -194,6 +323,20 @@ def expected_outputs(config):
 
 
 def _pixel_files(config, S):
+    """
+    The pixel-level files of the tracking period, in time order.
+
+    Args:
+        config: dictionary
+            Loaded config of the run.
+        S: dictionary
+            Settings of the step (settings(config)).
+
+    Returns:
+        files: list of strings
+        basetimes: numpy array of float
+            Epoch seconds of the files (from their names).
+    """
     files, basetimes, _, _ = subset_files_timerange(
         config["pixeltracking_outpath"], S["pixel_filebase"], config["start_basetime"], config["end_basetime"],
         time_format=S["pixel_time_format"])
@@ -202,7 +345,22 @@ def _pixel_files(config, S):
 
 
 def open_tracks(config, S):
-    """Track statistics file (dense netCDF or row folder), the base times and the class information."""
+    """
+    Open the track statistics file (dense netCDF or row folder): the base times and the class information. Exits (status 1) if
+    the file does not exist.
+
+    Args:
+        config: dictionary
+            Loaded config of the run.
+        S: dictionary
+            Settings of the step (settings(config)).
+
+    Returns:
+        T: dictionary
+            ds (the opened dataset of base_time, meanlon, meanlat and the class variable; the caller closes it), stats_file, basetime
+            [ntracks, ntimes] (Epoch seconds), ntracks, ntimes, class_lut (class per track number, index 0 unused) or class2d (class per
+            track and time) or both None, class_values, class_names.
+    """
     logger = logging.getLogger(__name__)
     stats_file = stats_file_name(config, S)
     if not stats_exists(stats_file):
@@ -238,7 +396,19 @@ def open_tracks(config, S):
 
 
 def select_basetime(T, S):
-    """base_time with NaN where a (track, time) is not of a selected class."""
+    """
+    base_time with NaN where a (track, time) is not of a selected class.
+
+    Args:
+        T: dictionary
+            Tracks of open_tracks.
+        S: dictionary
+            Settings of the step (classes: list of int or None = all).
+
+    Returns:
+        basetime: numpy array [ntracks, ntimes] of float
+            Epoch seconds, NaN where not selected.
+    """
     bt = T["basetime"]
     if not S["classes"]:
         return bt
@@ -322,7 +492,26 @@ def grid_step_lengths(lat, lon):
 
 
 def build_static(config, S, T, source, pixel_files, extra=None):
-    """Read-only data shared by all tasks."""
+    """
+    Read-only data shared by all tasks: the grid, the pixel areas, the box sizes of the local metrics and the thresholds. Exits
+    (status 1) if the grid of the data differs from the tracking grid.
+
+    Args:
+        config: dictionary
+            Loaded config of the run.
+        S: dictionary
+            Settings of the step (settings(config)).
+        T: dictionary
+            Tracks of open_tracks.
+        source: data source of open_data_source (grid_shape).
+        pixel_files: list of strings
+            Pixel-level files (the first one gives the grid).
+        extra: dictionary (default: None)
+            More entries for the result.
+
+    Returns:
+        static: dictionary
+    """
     logger = logging.getLogger(__name__)
     with xr.open_dataset(pixel_files[0], decode_times=False, mask_and_scale=False) as dsp:
         lon = np.asarray(dsp[S["lon_varname"]].values, dtype=np.float64).squeeze()
@@ -365,6 +554,20 @@ def build_static(config, S, T, source, pixel_files, extra=None):
 
 
 def _check_failures(failed, ntasks, what):
+    """
+    Log the failed tasks, and exit (status 1) if more than MAX_BAD_FRACTION of them failed.
+
+    Args:
+        failed: list
+            The failed tasks.
+        ntasks: int
+            Number of tasks.
+        what: string
+            What the tasks are (for the messages), e.g. "windows".
+
+    Returns:
+        None
+    """
     logger = logging.getLogger(__name__)
     if failed:
         logger.warning(f"{len(failed)} of {ntasks} {what} failed; their values are NaN / missing")
@@ -374,8 +577,21 @@ def _check_failures(failed, ntasks, what):
 
 
 def _source_for(config, S, period=None):
-    """Data source of the steps: the records of the tracking period, or of period = (start, end) [Epoch seconds] if given
-    (a month of a year run does not list the data records of the whole year)."""
+    """
+    Data source of the steps: the records of the tracking period, or of period = (start, end) [Epoch seconds] if given
+    (a month of a year run does not list the data records of the whole year), with a margin of the time window.
+
+    Args:
+        config: dictionary
+            Loaded config of the run.
+        S: dictionary
+            Settings of the step (settings(config)).
+        period: tuple of 2 floats (default: None)
+            (start, end) [Epoch seconds]; None: the tracking period.
+
+    Returns:
+        source: the data source of open_data_source.
+    """
     margin = S["window_sec"] + (S["tolerance_sec"] or 0.0) + 1.0
     start, end = (config["start_basetime"], config["end_basetime"]) if period is None else period
     return open_data_source(config, start - margin, end + margin)
@@ -408,6 +624,20 @@ VAR_UNITS = {
 
 
 def _attrs(name, S, window_h):
+    """
+    The attributes (long_name, units, comments) of an output variable of the track statistics.
+
+    Args:
+        name: string
+            Variable name.
+        S: dictionary
+            Settings of the step (stats_prefix, time_match, window_sec).
+        window_h: float
+            Time window [hour].
+
+    Returns:
+        attrs: dictionary
+    """
     if name in VAR_UNITS:
         long_name, units = VAR_UNITS[name]
     elif name.startswith("pf_"):
@@ -425,6 +655,26 @@ def _attrs(name, S, window_h):
 
 
 def _fill_block(itrack, itime, values, nrows, ntimes, dtype):
+    """
+    One block of a dense array: NaN with the record values set.
+
+    Args:
+        itrack: numpy array of int
+            Track index of each record, relative to the first track of the block.
+        itime: numpy array of int
+            Time index of each record.
+        values: numpy array [nrecords] or [nrecords, ncol]
+            Record values.
+        nrows: int
+            Number of tracks of the block.
+        ntimes: int
+            Number of times.
+        dtype: numpy dtype
+            Data type of the block.
+
+    Returns:
+        block: numpy array [nrows, ntimes(, ncol)]
+    """
     extra = values.shape[1:] if values.ndim == 2 else ()
     block = np.full((nrows, ntimes) + tuple(extra), np.nan, dtype=dtype)
     block[itrack, itime] = values
@@ -432,8 +682,29 @@ def _fill_block(itrack, itime, values, nrows, ntimes, dtype):
 
 
 def dense_from_records(itrack, itime, values, ntracks, ntimes, rows_per_block=1024, dtype=np.float32):
-    """Lazy dense (ntracks, ntimes[, ncol]) array of NaN with the record values set, built block by block when it is
-    written (the sparse records stay small). itrack must be sorted ascending."""
+    """
+    Lazy dense (ntracks, ntimes[, ncol]) array of NaN with the record values set, built block by block when it is written (the
+    sparse records stay small).
+
+    Args:
+        itrack: numpy array of int
+            Track index of each record, sorted ascending.
+        itime: numpy array of int
+            Time index of each record.
+        values: numpy array [nrecords] or [nrecords, ncol]
+            Record values.
+        ntracks: int
+            Number of tracks.
+        ntimes: int
+            Number of times.
+        rows_per_block: int (default: 1024)
+            Tracks per block.
+        dtype: numpy dtype (default: np.float32)
+            Data type of the array.
+
+    Returns:
+        array: dask array [ntracks, ntimes(, ncol)]
+    """
     extra = (values.shape[1],) if values.ndim == 2 else ()
     if ntracks == 0:
         return da.empty((0, ntimes) + extra, dtype=dtype)
@@ -447,6 +718,28 @@ def dense_from_records(itrack, itime, values, ntracks, ntimes, rows_per_block=10
 
 
 def run_tasks(func, tasks, static, config, label, consume=None, retries=1):
+    """
+    Run the tasks of a step, in parallel (Dask, run_parallel >= 1) or serially, with a bounded number in flight.
+
+    Args:
+        func: callable
+            The task function, func(task, static).
+        tasks: list
+            The tasks.
+        static: dictionary
+            Read-only data shared by all tasks (build_static).
+        config: dictionary
+            Loaded config (run_parallel).
+        label: string
+            Name of the tasks in the log.
+        consume: callable (default: None)
+            consume(i, result), called for each result as it arrives; None: the results are returned.
+        retries: int (default: 1)
+            Retries of a failed task.
+
+    Returns:
+        The return value of parallel_utils.run_bounded (the results, or None with consume, and the failed tasks).
+    """
     run_parallel = config.get("run_parallel", 0)
     return run_bounded(func, tasks, static=static, run_parallel=1 if run_parallel >= 1 else 0, retries=retries,
                        label=label, consume=consume)
@@ -623,11 +916,30 @@ def compute_track_pixel_accum(config):
     stats = {"contested": 0}
 
     def reduce_buffer():
+        """
+        Merge the buffered accumulations of the windows into the running total (merged) and empty the buffer.
+
+        Returns:
+            None
+        """
         nonlocal merged, buffer
         merged = F.merge_accumulations(([merged] if merged is not None else []) + buffer)
         buffer = []
 
     def consume(i, res):
+        """
+        Add the result of one window: buffer its accumulation (merged every 48 windows), keep the largest local rate per track and count
+        the contested pixels.
+
+        Args:
+            i: int
+                Task index.
+            res: dictionary
+                Result of the window task.
+
+        Returns:
+            None
+        """
         buffer.append({"trk": res["trk"], "pix": res["pix"], "depth": res["depth"]})
         for label, _ in static["boxes"]:
             np.maximum.at(local[label], res["local_tracks"], res["local_rate"][label])
@@ -704,7 +1016,22 @@ def compute_track_pixel_accum(config):
 
 
 def track_pixels_to_map(df, track_number, ny, nx, column="accum_mm"):
-    """2-D map (ny, nx) of one track's pixel values from the long table (rows of that track)."""
+    """
+    2-D map (ny, nx) of one track's pixel values from the long table (rows of that track).
+
+    Args:
+        df: pandas DataFrame
+            Pixel table (track_number, pix_index and the value column).
+        track_number: int
+            Track number.
+        ny, nx: int
+            Grid size.
+        column: string (default: "accum_mm")
+            The value column.
+
+    Returns:
+        map: numpy array [ny, nx] of float32 (NaN outside the track).
+    """
     rows = df[df["track_number"] == track_number] if "track_number" in df else df
     out = np.full(ny * nx, np.nan, dtype=np.float32)
     out[rows["pix_index"].values] = rows[column].values
@@ -792,6 +1119,18 @@ def compute_class_maps(config, year=None, month=None, outfile=None, tracks=None)
         acc["precip_uncovered"] = np.zeros(npix, dtype=np.float64)
 
     def consume(i, res):
+        """
+        Add the result of one task to the class maps (acc): the counts of windows and contested pixels, and the sums of the arrays.
+
+        Args:
+            i: int
+                Task index.
+            res: dictionary or None
+                Result of the task (None: nothing to add).
+
+        Returns:
+            None
+        """
         if res is None:
             return
         for k, v in res.items():

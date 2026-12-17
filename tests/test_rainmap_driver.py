@@ -29,7 +29,7 @@ def run(tmp_path):
     fields = write_pixel_files(str(pixel))
     config = {"stats_outpath": str(stats) + "/", "startdate": STARTDATE, "enddate": ENDDATE, "start_basetime": T0,
               "end_basetime": T0 + NHOUR * 3600, "pixeltracking_outpath": str(pixel) + "/", "pixeltracking_filebase": "mcstrack_",
-              "feature_type": "tb_pf"}
+              "feature_type": "tb_pf", "datatimeresolution": 1.0}
     return config, fields
 
 
@@ -69,8 +69,10 @@ def test_the_files_equal_those_of_the_analysis_script(run, tmp_path, monkeypatch
     for year, month in ((2009, 1), (2009, 2)):
         monkeypatch.setattr(sys, "argv", ["calc_tbpf_mcs_monthly_rainmap.py", "config.yml", str(year), str(month)])
         legacy.main()
-        # created_on is the time stamp of the script, the same attribute the driver writes
-        assert netcdf_differences(R.rainmap_file(config, year, month), R.rainmap_file(other, year, month), ignore_global_attrs=("created_on",)) == []
+        # created_on is the time stamp of the script, the same attribute the driver writes; time_resolution_hour and time_coverage are
+        # attributes of the driver only (the values of hourly data are those of the script)
+        assert netcdf_differences(R.rainmap_file(config, year, month), R.rainmap_file(other, year, month),
+                                  ignore_global_attrs=("created_on", "time_resolution_hour", "time_coverage")) == []
 
 
 def test_a_month_without_pixel_files_has_no_file_and_the_check_follows_the_period(run):
@@ -147,3 +149,64 @@ def test_a_file_with_another_grid_or_with_two_times_is_refused(run):
     ds.to_netcdf(files[1])                                                            # the second file is the original again
     with pytest.raises(ValueError, match="holds 2 times"):
         R.compute_monthly_rainmap(config, 2009, 2)
+
+
+def _rewrite_half_hourly(config, tmp_path):
+    """
+    Copy the six hourly pixel files to a new folder as half-hourly files (21:00 to 23:30 on 31 January 2009: one month), with the same fields.
+
+    Args:
+        config: dictionary
+            Config of the run fixture.
+        tmp_path: pathlib.Path
+            Folder of the test.
+
+    Returns:
+        config: dictionary
+            Config of the half-hourly files (datatimeresolution 0.5, a period inside January).
+    """
+    import datetime
+    folder = tmp_path / "half_hourly"
+    folder.mkdir()
+    files = sorted(R.pixel_files_of_month(config, 2009, 1) + R.pixel_files_of_month(config, 2009, 2))
+    # Loop over the hourly files: the h-th file becomes the time T0 + h * 30 min
+    for h, path in enumerate(files):
+        epoch = T0 + 1800 * h
+        stamp = datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).strftime("%Y%m%d_%H%M%S")
+        with xr.open_dataset(path) as ds:
+            ds = ds.load()
+        ds.assign_coords(time=[epoch]).to_netcdf(folder / f"mcstrack_{stamp}.nc")
+    return dict(config, pixeltracking_outpath=str(folder) + "/", datatimeresolution=0.5, end_basetime=T0 + NHOUR * 1800,
+                rainmap_outdir=str(tmp_path / "maps_half_hourly"))
+
+
+def test_half_hourly_files_give_depths_in_mm_and_counts_in_hours(run, tmp_path):
+    """Files of 30-min data: the sums of the rates [mm/h] times 0.5 h are the depths [mm]; the counts of files times 0.5 are hours."""
+    config, fields = run
+    half = _rewrite_half_hourly(config, tmp_path)
+    assert R.rainmap_driver(half) == [R.rainmap_file(half, 2009, 1)]
+    with xr.open_dataset(R.rainmap_file(half, 2009, 1)) as ds:
+        # Loop over the four maps: each is the plain sum of all six files times the time step
+        for name, truth in _expected(fields, list(range(NHOUR))).items():
+            np.testing.assert_allclose(ds[name].values[0], 0.5 * truth, rtol=1e-6, atol=1e-6, err_msg=name)
+        assert int(ds["ntimes"].values[0]) == NHOUR and ds.attrs["time_resolution_hour"] == 0.5
+        np.testing.assert_allclose(ds.attrs["time_coverage"], NHOUR * 0.5 / (31 * 24))
+
+
+def test_a_time_step_that_is_not_the_one_of_the_files_or_a_rate_that_is_not_per_hour_is_refused(run, tmp_path):
+    """No silent scaling: datatimeresolution must be given and match the spacing of the files, and the precipitation must be in mm/h."""
+    config, fields = run
+    with pytest.raises(ValueError, match="files are 1 h apart"):
+        R.compute_monthly_rainmap(dict(config, datatimeresolution=0.5), 2009, 1)
+    with pytest.raises(ValueError, match="needs datatimeresolution"):
+        R.compute_monthly_rainmap({k: v for k, v in config.items() if k != "datatimeresolution"}, 2009, 1)
+    # the precipitation of the first file of February in mm (an accumulation), not mm/h
+    files = R.pixel_files_of_month(config, 2009, 2)
+    with xr.open_dataset(files[0]) as ds:
+        ds = ds.load()
+    ds["precipitation"].attrs["units"] = "mm"
+    ds.to_netcdf(files[0])
+    with pytest.raises(ValueError, match="need a rate in mm/h"):
+        R.compute_monthly_rainmap(config, 2009, 2)
+    # the units are compared without case and extra spaces
+    R.check_rate_units("MM  H-1")
