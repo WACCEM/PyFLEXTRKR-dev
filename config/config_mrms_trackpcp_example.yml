@@ -7,7 +7,7 @@
 # Here: the variable QPE1h (mm, 1-h accumulation) of the sharp-hour files of the combined 5-minute input, one folder per day
 # (<path>/YYYYMMDD/MRMS_HRRR_YYYYMMDD_hhmmss.nc); the other 11 files of an hour do not have it, so only the files whose time is a
 # multiple of trackpcp_data_every_sec are records. The values are stored as int16 with a scale of 0.1 mm.
-trackpcp_data_path: /pscratch/sd/i/iclas2/MRMS/mrms_5min/regrid/hrrr_combined/
+trackpcp_data_path: /path/to/mrms_5min/hrrr_combined/
 trackpcp_data_filebase: MRMS_HRRR_
 trackpcp_data_time_format: yyyymodd_hhmmss      # time of the record from the file name (UTC); the time inside the file is not used
 trackpcp_data_subdir_format: '%Y%m%d'           # strftime pattern of the day folders below the path; null = the files are in the path itself
@@ -61,4 +61,4 @@ trackpcp_coverage_varname: dbz_comp              # pixel variable that is missin
 # trackpcp_start: 20250513.0000
 # trackpcp_end: 20250514.0000
 
-trackpcp_outdir: /pscratch/sd/f/feng045/mcs_radar3d_validation/trackpcp/
+trackpcp_outdir: /path/to/output/trackpcp/

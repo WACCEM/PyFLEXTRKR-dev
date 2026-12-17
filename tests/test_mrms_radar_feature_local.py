@@ -6,7 +6,12 @@ with the existing, already-validated radar_cells cell-tracking pipeline
 pipeline's real output on disk.
 
 Requires PYFLEXTRKR_TEST_DATA to be set (see tests/conftest.py) and the real
-MRMS data to be mounted. Runs serially, single timestep - safe on a login
+MRMS data, named by four environment variables (the test is skipped if one is
+not set or its file does not exist):
+    PYFLEXTRKR_MRMS_INPUT_FILE          MRMS reflectivity file on the HRRR 3-km grid (2025-05-02 19:00:43 UTC)
+    PYFLEXTRKR_MRMS_REFERENCE_CELLID    cloudid file of the cell tracking of that time
+    PYFLEXTRKR_MRMS_CELLTRACKING_CONFIG config of that cell tracking
+    PYFLEXTRKR_MRMS_RADAR3D_CONFIG      config of the radar3D MCS run. Runs serially, single timestep - safe on a login
 node (not a parallel/production run).
 """
 
@@ -20,18 +25,11 @@ from pyflextrkr.idfeature_radar3d import idfeature_radar3d
 from pyflextrkr.ft_utilities import load_config
 
 
-INPUT_FILE = "/pscratch/sd/i/iclas2/MRMS/remap_hrrr/MRMS_Reflectivity_HRRR_20250502-190043.nc"
-REFERENCE_CELLID_FILE = "/pscratch/sd/i/iclas2/MRMS/cell_conus/tracking/cloudid_20250502_190043.nc"
-CELLTRACKING_CONFIG = (
-    "/global/u1/f/feng045/program/airscape/conus_tracking/config/config/"
-    "config_celltracking_3km_MRMS_202505.yaml"
-)
-# The MRMS radar3D MCS run config is kept with the airscape CONUS tracking jobs
-# (not in this repo).
-RADAR3D_CONFIG = (
-    "/global/homes/f/feng045/program/airscape/conus_tracking/config/"
-    "config_mcs_3km_MRMS.yaml"
-)
+# The real data and configs, from the environment ("" if not set: the test is then skipped)
+INPUT_FILE = os.environ.get("PYFLEXTRKR_MRMS_INPUT_FILE", "")
+REFERENCE_CELLID_FILE = os.environ.get("PYFLEXTRKR_MRMS_REFERENCE_CELLID", "")
+CELLTRACKING_CONFIG = os.environ.get("PYFLEXTRKR_MRMS_CELLTRACKING_CONFIG", "")
+RADAR3D_CONFIG = os.environ.get("PYFLEXTRKR_MRMS_RADAR3D_CONFIG", "")
 
 
 # Parameters the reference cell-tracking cloudid file records as global

@@ -98,8 +98,8 @@ remap:
   src_name: ne1024pg2                                     # name of the source grid in the name of the weights file
   dst_grid_file: /global/cfs/cdirs/m1867/zfeng/gpm/map_data/IMERG_landmask_180W-180E_60S-60N.nc   # the tracking grid: a file with 1-D lat and lon, or a SCRIP file
   dst_name: imerg_0.1deg_60S-60N                          # name of the tracking grid in the name of the weights file
-  map_dir: /pscratch/sd/w/wcmca1/SCREAMv1-cess2/maps/     # folder of the weights map_<src_name>_to_<dst_name>_<method>.nc: used if there, made if not
-                                                          # (this folder has the ne1024pg2 weights already: 3.7 GB, 48.7 million weights). Share it between runs of one grid
+  map_dir: /path/to/maps/                                 # folder of the weights map_<src_name>_to_<dst_name>_<method>.nc: used if there, made if not
+                                                          # (the ne1024pg2 weights: 3.7 GB, 48.7 million weights). Share it between runs of one grid
   default_method: conserve                                # conserve (keep it for fluxes: OLR, precipitation), bilinear, neareststod, nco_con: an algorithm of ncremap -a
   # The weights of a grid this large need the MPI build of ESMF (the serial one ends with a segmentation fault for ne1024pg2): 64 tasks on one node, 6 min.
   # Without these two keys the serial ESMF_RegridWeightGen of nco_bin is used, which is enough for ne120 and smaller grids.
