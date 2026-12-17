@@ -247,6 +247,12 @@ def test_rows_mode_checks_read_the_row_folders(run):
     assert so.rows_mode(config) and not so.rows_mode({})
     assert so.stats_output(config, "mcs_tracks_").endswith("mcs_tracks_" + config["startdate"] + "_" + config["enddate"] + ".rows")
     assert so.stats_output({"stats_outpath": "s/", "startdate": "a", "enddate": "b"}, "x_") == "s/x_a_b.nc"
+    # trackstats with trackstats_dense_netcdf: 1 writes the .rows folder of the dense file (no .nc) in rows mode: either form passes
+    _write_nc(_stats_path(config, "trackstats_sparse_"), {"tracks": 3})
+    dense_config = dict(config, trackstats_dense_netcdf=1)
+    assert "does not exist" in so.check_step_outputs("trackstats", dense_config)[1]
+    _write_rows_tables(so.stats_output(config, "trackstats_"), {"track_duration": [2, 2, 2]})
+    assert so.check_step_outputs("trackstats", dense_config)[0]
     # identifymcs
     assert "does not exist" in so.check_step_outputs("identifymcs", config)[1]
     folder = so.stats_output(config, "mcs_tracks_")

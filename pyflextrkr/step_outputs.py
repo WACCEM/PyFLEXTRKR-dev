@@ -36,6 +36,7 @@ import pandas as pd
 from netCDF4 import Dataset
 
 from pyflextrkr.ft_utilities import elapsed_seconds, get_calendar, subset_files_timerange
+from pyflextrkr.rowstats import stats_exists
 from pyflextrkr.step_timing import timed_step
 
 STEPS = ("idfeature", "tracksingle", "gettracks", "trackstats", "identifymcs", "matchpf", "robustmcs", "regionprops", "mapfeature",
@@ -94,6 +95,15 @@ def find_missing_pairs(cloudid_files, cloudid_basetimes, existing_names, timegap
 def _stats_file(config, filebase):
     """
     Path of a statistics file: <stats_outpath><filebase><startdate>_<enddate>.nc
+
+    Args:
+        config: dictionary
+            Loaded config (stats_outpath, startdate, enddate).
+        filebase: string
+            Basename of the statistics file.
+
+    Returns:
+        path: string
     """
     return f"{config['stats_outpath']}{filebase}{config['startdate']}_{config['enddate']}.nc"
 
@@ -132,7 +142,17 @@ def stats_output(config, filebase):
 
 def _open_rows(folder):
     """
-    Open a row folder for a check; (None, message) if it does not exist or cannot be read.
+    Open a row folder for a check.
+
+    Args:
+        folder: string
+            Path of the .rows folder.
+
+    Returns:
+        rs: RowStats or None
+            The opened folder; None if it does not exist or cannot be read.
+        message: string
+            Empty if opened, otherwise why not.
     """
     if not os.path.isdir(folder):
         return None, f"{os.path.basename(folder)} does not exist"
@@ -157,7 +177,17 @@ def _cloudid_files(config):
 
 def _open(path):
     """
-    Open a netCDF file for a check; (None, message) if it does not exist or cannot be read.
+    Open a netCDF file for a check.
+
+    Args:
+        path: string
+            Path of the netCDF file.
+
+    Returns:
+        ds: netCDF4.Dataset or None
+            The opened file (the caller closes it); None if it does not exist or cannot be read.
+        message: string
+            Empty if opened, otherwise why not.
     """
     if not os.path.isfile(path):
         return None, f"{os.path.basename(path)} does not exist"
@@ -170,6 +200,13 @@ def _open(path):
 def idfeature_manifest_path(config):
     """
     Path of the manifest that idfeature_driver writes (radar_feature): <tracking_outpath>idfeature_manifest.json
+
+    Args:
+        config: dictionary
+            Loaded config (tracking_outpath).
+
+    Returns:
+        path: string
     """
     return os.path.join(config["tracking_outpath"], "idfeature_manifest.json")
 
@@ -256,7 +293,15 @@ def period_has_no_features(config):
 
 def trackstats_ntracks(config):
     """
-    Number of tracks in the sparse trackstats file, None if the file does not exist or cannot be read.
+    Number of tracks in the sparse trackstats file.
+
+    Args:
+        config: dictionary
+            Loaded config (stats_outpath, trackstats_sparse_filebase, startdate, enddate, optional tracks_dimname, default "tracks").
+
+    Returns:
+        ntracks: int or None
+            Number of tracks; None if the file does not exist or cannot be read.
     """
     ds, _ = _open(_stats_file(config, config["trackstats_sparse_filebase"]))
     if ds is None:
@@ -269,6 +314,23 @@ EMPTY_NOTE = "no tracks: none of the cloudid files of the period has a feature"
 
 
 def _check_idfeature(config, strict):
+    """
+    The cloudid files of idfeature: one per input file of the period (frames skipped by miss_thresh, which the manifest
+    counts, excepted) when strict, at least one otherwise.
+
+    Args:
+        config: dictionary
+            Loaded config of the run.
+        strict: bool
+            True: the question is whether the step can be skipped (its outputs are complete); False: whether the step that just ran
+            produced its outputs.
+
+    Returns:
+        ok: bool
+            True if the outputs pass the check.
+        message: string
+            What was found (shown in the log).
+    """
     files, _ = _cloudid_files(config)
     n_input = len(subset_files_timerange(
         config["clouddata_path"], config.get("databasename", ""), config["start_basetime"], config["end_basetime"],
@@ -282,6 +344,22 @@ def _check_idfeature(config, strict):
 
 
 def _check_tracksingle(config, strict):
+    """
+    The track files of tracksingle: one for every pair of consecutive cloudid files (no more than timegap apart).
+
+    Args:
+        config: dictionary
+            Loaded config of the run.
+        strict: bool
+            True: the question is whether the step can be skipped (its outputs are complete); False: whether the step that just ran
+            produced its outputs.
+
+    Returns:
+        ok: bool
+            True if the outputs pass the check.
+        message: string
+            What was found (shown in the log).
+    """
     files, times = _cloudid_files(config)
     base = config.get("singletrack_filebase", "track_")
     names = {n for n in os.listdir(config["tracking_outpath"]) if n.startswith(base)}
@@ -292,6 +370,23 @@ def _check_tracksingle(config, strict):
 
 
 def _check_gettracks(config, strict):
+    """
+    The track numbers file of gettracks: it exists, has tracks, and ends with the last cloudid file of the period (a
+    last file after a genuine time gap excepted).
+
+    Args:
+        config: dictionary
+            Loaded config of the run.
+        strict: bool
+            True: the question is whether the step can be skipped (its outputs are complete); False: whether the step that just ran
+            produced its outputs.
+
+    Returns:
+        ok: bool
+            True if the outputs pass the check.
+        message: string
+            What was found (shown in the log).
+    """
     ds, message = _open(_stats_file(config, config["tracknumbers_filebase"]))
     if ds is None:
         return False, message
@@ -324,6 +419,23 @@ def _check_gettracks(config, strict):
 
 
 def _check_trackstats(config, strict):
+    """
+    The track statistics: the sparse file exists and has tracks (a period without features has none), and with
+    trackstats_dense_netcdf: 1 the trackstats file exists as a dense netCDF file or, with stats_format: rows, as its .rows folder.
+
+    Args:
+        config: dictionary
+            Loaded config of the run.
+        strict: bool
+            True: the question is whether the step can be skipped (its outputs are complete); False: whether the step that just ran
+            produced its outputs.
+
+    Returns:
+        ok: bool
+            True if the outputs pass the check.
+        message: string
+            What was found (shown in the log).
+    """
     ds, message = _open(_stats_file(config, config["trackstats_sparse_filebase"]))
     if ds is None:
         return False, message
@@ -332,12 +444,30 @@ def _check_trackstats(config, strict):
     # A period without features has no tracks and no dense file: trackstats writes only the empty sparse file
     if ntracks == 0 and period_has_no_features(config):
         return True, EMPTY_NOTE
-    if config.get("trackstats_dense_netcdf", 0) == 1 and not os.path.isfile(_stats_file(config, config["trackstats_filebase"])):
-        return False, "the dense trackstats file does not exist"
+    # The trackstats file is the dense netCDF file, or its .rows folder with stats_format: rows
+    if config.get("trackstats_dense_netcdf", 0) == 1 and not stats_exists(_stats_file(config, config["trackstats_filebase"])):
+        return False, "the trackstats file (dense netCDF or .rows folder) does not exist"
     return ntracks > 0, f"{ntracks} tracks"
 
 
 def _check_identifymcs(config, strict):
+    """
+    The MCS statistics of identifymcs (radar_feature): the file or .rows folder has is_mcs, track_class and
+    track_duration and at least one track.
+
+    Args:
+        config: dictionary
+            Loaded config of the run.
+        strict: bool
+            True: the question is whether the step can be skipped (its outputs are complete); False: whether the step that just ran
+            produced its outputs.
+
+    Returns:
+        ok: bool
+            True if the outputs pass the check.
+        message: string
+            What was found (shown in the log).
+    """
     if rows_mode(config):
         rs, message = _open_rows(stats_output(config, config.get("mcsradarstats_filebase", "mcs_tracks_")))
         if rs is None:
@@ -355,6 +485,23 @@ def _check_identifymcs(config, strict):
 
 
 def _check_regionprops(config, strict):
+    """
+    The robust MCS statistics of regionprops (radar_feature): the file or .rows folder exists and its attributes say
+    that every pair of the merge/split region properties was computed and no area mismatched.
+
+    Args:
+        config: dictionary
+            Loaded config of the run.
+        strict: bool
+            True: the question is whether the step can be skipped (its outputs are complete); False: whether the step that just ran
+            produced its outputs.
+
+    Returns:
+        ok: bool
+            True if the outputs pass the check.
+        message: string
+            What was found (shown in the log).
+    """
     if rows_mode(config):
         rs, message = _open_rows(stats_output(config, config["mcsrobust_filebase"]))
         if rs is None:
@@ -373,6 +520,22 @@ def _check_regionprops(config, strict):
 
 
 def _check_mapfeature(config, strict):
+    """
+    The pixel-level files of mapfeature: one for every cloudid file of the period.
+
+    Args:
+        config: dictionary
+            Loaded config of the run.
+        strict: bool
+            True: the question is whether the step can be skipped (its outputs are complete); False: whether the step that just ran
+            produced its outputs.
+
+    Returns:
+        ok: bool
+            True if the outputs pass the check.
+        message: string
+            What was found (shown in the log).
+    """
     files, _ = _cloudid_files(config)
     pixel, _, _, _ = subset_files_timerange(config["pixeltracking_outpath"], config["pixeltracking_filebase"],
                                             config["start_basetime"], config["end_basetime"]) \
@@ -381,6 +544,22 @@ def _check_mapfeature(config, strict):
 
 
 def _check_speed(config, strict):
+    """
+    The final statistics of the speed step: the file or .rows folder has movement_speed with at least one finite value.
+
+    Args:
+        config: dictionary
+            Loaded config of the run.
+        strict: bool
+            True: the question is whether the step can be skipped (its outputs are complete); False: whether the step that just ran
+            produced its outputs.
+
+    Returns:
+        ok: bool
+            True if the outputs pass the check.
+        message: string
+            What was found (shown in the log).
+    """
     if rows_mode(config):
         rs, message = _open_rows(stats_output(config, config["mcsfinal_filebase"]))
         if rs is None:
@@ -400,7 +579,23 @@ def _check_speed(config, strict):
 
 
 def _check_trackpcp(config, strict):
-    """The files of the steps in trackpcp_steps exist (the names come from trackpcp_driver.expected_outputs)."""
+    """
+    The files of the steps in trackpcp_steps exist and are not empty (the names come from
+    trackpcp_driver.expected_outputs).
+
+    Args:
+        config: dictionary
+            Loaded config of the run.
+        strict: bool
+            True: the question is whether the step can be skipped (its outputs are complete); False: whether the step that just ran
+            produced its outputs.
+
+    Returns:
+        ok: bool
+            True if the outputs pass the check.
+        message: string
+            What was found (shown in the log).
+    """
     from pyflextrkr.trackpcp_driver import expected_outputs
     files = expected_outputs(config)
     missing = [f for f in files if not os.path.isfile(f) or os.path.getsize(f) == 0]
@@ -447,7 +642,22 @@ def _variables_and_tracks(config, filebase):
 
 
 def _check_identifymcs_tb(config, strict):
-    """The Tb statistics of the MCS: the variables of identifymcs_tb are there and there is at least one MCS track."""
+    """
+    The Tb statistics of the MCS: the variables of identifymcs_tb are there and there is at least one MCS track.
+
+    Args:
+        config: dictionary
+            Loaded config of the run.
+        strict: bool
+            True: the question is whether the step can be skipped (its outputs are complete); False: whether the step that just ran
+            produced its outputs.
+
+    Returns:
+        ok: bool
+            True if the outputs pass the check.
+        message: string
+            What was found (shown in the log).
+    """
     names, ntracks, message = _variables_and_tracks(config, config["mcstbstats_filebase"])
     if names is None:
         return False, message
@@ -484,7 +694,22 @@ def _check_matchpf(config, strict):
 
 
 def _check_robustmcs(config, strict):
-    """The robust MCS: the variables of the step are there and there is at least one robust MCS track."""
+    """
+    The robust MCS: the variables of the step are there and there is at least one robust MCS track.
+
+    Args:
+        config: dictionary
+            Loaded config of the run.
+        strict: bool
+            True: the question is whether the step can be skipped (its outputs are complete); False: whether the step that just ran
+            produced its outputs.
+
+    Returns:
+        ok: bool
+            True if the outputs pass the check.
+        message: string
+            What was found (shown in the log).
+    """
     names, ntracks, message = _variables_and_tracks(config, config["mcsrobust_filebase"])
     if names is None:
         return False, message
@@ -493,7 +718,23 @@ def _check_robustmcs(config, strict):
 
 
 def _check_rainmap(config, strict):
-    """The monthly maps: one file for every calendar month of the period that has pixel-level files, none of them empty."""
+    """
+    The monthly maps: one file for every calendar month of the period that has pixel-level files (without a trailing
+    sliver of a month, see trackpcp_driver.months_of_period), none of them empty.
+
+    Args:
+        config: dictionary
+            Loaded config of the run.
+        strict: bool
+            True: the question is whether the step can be skipped (its outputs are complete); False: whether the step that just ran
+            produced its outputs.
+
+    Returns:
+        ok: bool
+            True if the outputs pass the check.
+        message: string
+            What was found (shown in the log).
+    """
     from pyflextrkr.rainmap_driver import expected_outputs
     files = expected_outputs(config)
     if not files:
@@ -553,8 +794,21 @@ def _check_dense_netcdf(config, strict):
 
 def _check_remap(config, strict):
     """
-    The remapped input files of the period (remap_driver): all the files in the report of the step exist, and the report is of this period and of
-    these settings.
+    The remapped input files of the period (remap_driver): all the files in the report of the step exist, and the report
+    is of this period and of these settings.
+
+    Args:
+        config: dictionary
+            Loaded config of the run.
+        strict: bool
+            True: the question is whether the step can be skipped (its outputs are complete); False: whether the step that just ran
+            produced its outputs.
+
+    Returns:
+        ok: bool
+            True if the outputs pass the check.
+        message: string
+            What was found (shown in the log).
     """
     from pyflextrkr.remap_driver import check_outputs
     return check_outputs(config)
@@ -562,8 +816,21 @@ def _check_remap(config, strict):
 
 def _check_unchecked(config, strict):
     """
-    A step whose outputs are not checked (a conversion or a regridding): it is never skipped (strict: the question "can it be
-    skipped" is no) and its outputs pass the check after it ran.
+    A step whose outputs are not checked (a conversion or a regridding): it is never skipped (strict: the question "can
+    it be skipped" is no) and its outputs pass the check after it ran.
+
+    Args:
+        config: dictionary
+            Loaded config of the run.
+        strict: bool
+            True: the question is whether the step can be skipped (its outputs are complete); False: whether the step that just ran
+            produced its outputs.
+
+    Returns:
+        ok: bool
+            True if the outputs pass the check.
+        message: string
+            What was found (shown in the log).
     """
     return (not strict), "its outputs are not checked"
 
