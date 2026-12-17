@@ -26,7 +26,9 @@ def _config(tmp_path, **extra):
 
 
 def _unified():
-    """The run script as a module (it is a script in runscripts/, not a package)."""
+    """The run script as a module (it is a script in runscripts/, not a package); the test is skipped without the distributed package, which
+    the run script imports (the CI environment has none)."""
+    pytest.importorskip("distributed")
     spec = importlib.util.spec_from_file_location("run_mcs_tbpf_unified", os.path.join(REPO, "runscripts", "run_mcs_tbpf_unified.py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

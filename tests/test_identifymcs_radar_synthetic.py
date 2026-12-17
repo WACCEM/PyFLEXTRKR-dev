@@ -854,7 +854,7 @@ class TestIdentifymcsRadarEndToEnd:
         config["mcsradarstats_filebase"] = "radar_stats_"
         assert os.path.basename(identifymcs_radar(config)) == "radar_stats_20250101.0000_20250101.1200.nc"
 
-        ds = xr.open_dataset(outfile, decode_times=False, mask_and_scale=False)
+        ds = xr.load_dataset(outfile, decode_times=False, mask_and_scale=False)
         # Track 0 (the merge fragment) should have been dropped; 2 tracks remain.
         assert ds.sizes["tracks"] == 2
 
@@ -886,13 +886,13 @@ class TestIdentifymcsRadarEndToEnd:
         stats_path = _build_sparse_trackstats_file(tmp_path)
         config = _make_driver_config(stats_path)
         config["finalstats_min_area"] = 1000
-        ds = xr.open_dataset(identifymcs_radar(config), decode_times=False, mask_and_scale=False)
+        ds = xr.load_dataset(identifymcs_radar(config), decode_times=False, mask_and_scale=False)
         assert ds["is_mcs"].values.tolist() == [1] and ds["mcs_number"].values.tolist() == [1]
 
     def test_total_area_includes_folded_fragments(self, tmp_path):
         stats_path = _build_sparse_trackstats_file(tmp_path)
         config = _make_driver_config(stats_path)
-        ds = xr.open_dataset(identifymcs_radar(config), decode_times=False, mask_and_scale=False)
+        ds = xr.load_dataset(identifymcs_radar(config), decode_times=False, mask_and_scale=False)
         mcs = int(np.where(ds["track_duration"].values == 70)[0][0])
         area = ds["area"].values
         total = ds["total_area"].values
@@ -913,7 +913,7 @@ class TestIdentifymcsRadarEndToEnd:
     def test_total_conv_and_strat_area_include_folded_fragments(self, tmp_path):
         stats_path = _build_sparse_trackstats_file(tmp_path)
         config = _make_driver_config(stats_path)
-        ds = xr.open_dataset(identifymcs_radar(config), decode_times=False, mask_and_scale=False)
+        ds = xr.load_dataset(identifymcs_radar(config), decode_times=False, mask_and_scale=False)
         mcs = int(np.where(ds["track_duration"].values == 70)[0][0])
         other = int(np.where(ds["track_duration"].values == 10)[0][0])
         for name, frag in (("conv_area", 20.0), ("strat_area", 30.0)):
@@ -937,7 +937,7 @@ class TestIdentifymcsRadarEndToEnd:
         stats_path = _build_sparse_trackstats_file(tmp_path)
         config = _make_driver_config(stats_path)
         config["finalstats_min_area"] = 1000
-        ds = xr.open_dataset(identifymcs_radar(config), decode_times=False, mask_and_scale=False)
+        ds = xr.load_dataset(identifymcs_radar(config), decode_times=False, mask_and_scale=False)
         assert ds.sizes["tracks"] == 1
         assert ds["track_duration"].values[0] == 70
         np.testing.assert_allclose(ds["total_conv_area"].values[0, 0:2], 50.0 + 20.0)
@@ -956,7 +956,7 @@ class TestIdentifymcsRadarEndToEnd:
 
         outfile = identifymcs_radar(config)
         assert os.path.isfile(outfile)
-        ds = xr.open_dataset(outfile, decode_times=False, mask_and_scale=False)
+        ds = xr.load_dataset(outfile, decode_times=False, mask_and_scale=False)
         assert np.all(ds["is_mcs"].values == 0)
 
     def test_driver_alone_with_stale_duration_range_auto_update(self, tmp_path):
@@ -968,7 +968,7 @@ class TestIdentifymcsRadarEndToEnd:
         """
         stats_path = _build_sparse_trackstats_file(tmp_path)
         reference = _make_driver_config(stats_path)  # duration_range [2, 100]
-        ref_ds = xr.open_dataset(identifymcs_radar(reference), decode_times=False, mask_and_scale=False)
+        ref_ds = xr.load_dataset(identifymcs_radar(reference), decode_times=False, mask_and_scale=False)
 
         config = _make_driver_config(stats_path)
         config["duration_range"] = [2, 10]
@@ -976,7 +976,7 @@ class TestIdentifymcsRadarEndToEnd:
         config["duration_range_round_base"] = 10
         outfile = identifymcs_radar(config)
 
-        ds = xr.open_dataset(outfile, decode_times=False, mask_and_scale=False)
+        ds = xr.load_dataset(outfile, decode_times=False, mask_and_scale=False)
         # 70 time steps in the file -> already a multiple of 10
         assert ds.sizes["times"] == 70
         assert ds.sizes["tracks"] == ref_ds.sizes["tracks"] == 2
@@ -1005,7 +1005,7 @@ class TestIdentifymcsRadarConvDiameter:
     def test_a_config_with_the_legacy_key_keeps_the_major_axis_test(self, tmp_path):
         stats_path = _build_sparse_trackstats_file(tmp_path)
         config = _make_driver_config(stats_path)
-        ds = xr.open_dataset(identifymcs_radar(config), decode_times=False, mask_and_scale=False)
+        ds = xr.load_dataset(identifymcs_radar(config), decode_times=False, mask_and_scale=False)
         mcs = int(np.where(ds["track_duration"].values == 70)[0][0])
         assert ds["is_mcs"].values[mcs] == 1
         assert ds.attrs["mcs_size_method"] == "majoraxis"
@@ -1017,7 +1017,7 @@ class TestIdentifymcsRadarConvDiameter:
         stats_path = _build_sparse_trackstats_file(tmp_path)
         config = _make_driver_config(stats_path)
         del config["mcs_majoraxis_thresh"]
-        ds = xr.open_dataset(identifymcs_radar(config), decode_times=False, mask_and_scale=False)
+        ds = xr.load_dataset(identifymcs_radar(config), decode_times=False, mask_and_scale=False)
         assert ds.attrs["mcs_size_method"] == "conv_diameter_sum"
         assert ds.attrs["mcs_size_thresh_km"] == 100
         assert np.all(ds["is_mcs"].values == 0)                 # 150 km major axis but 40 km of cell diameters
@@ -1028,11 +1028,11 @@ class TestIdentifymcsRadarConvDiameter:
         config = _make_driver_config(stats_path)
         config.update(mcs_size_method="majoraxis")                          # not an earlier config: the current defaults
         config.pop("mcs_dbz45_area_varname")                                 # the fixture names it: the default is what is tested
-        ds = xr.open_dataset(identifymcs_radar(config), decode_times=False, mask_and_scale=False)
+        ds = xr.load_dataset(identifymcs_radar(config), decode_times=False, mask_and_scale=False)
         assert np.all(ds["is_mcs"].values == 0) and ds.attrs["mcs_dbz45_area_varname"] == "conv_area_45dbz"
         # the whole-feature area is still there when a config asks for it
         config.update(mcs_dbz45_area_varname="area_45dbz")
-        ds = xr.open_dataset(identifymcs_radar(config), decode_times=False, mask_and_scale=False)
+        ds = xr.load_dataset(identifymcs_radar(config), decode_times=False, mask_and_scale=False)
         assert int(ds["is_mcs"].values.sum()) == 1 and ds.attrs["mcs_dbz45_area_varname"] == "area_45dbz"
 
     def test_convective_pixels_above_45_dbz_make_the_mcs(self, tmp_path):
@@ -1040,14 +1040,14 @@ class TestIdentifymcsRadarConvDiameter:
         config = _make_driver_config(stats_path)
         config.update(mcs_size_method="majoraxis")
         config.pop("mcs_dbz45_area_varname")
-        ds = xr.open_dataset(identifymcs_radar(config), decode_times=False, mask_and_scale=False)
+        ds = xr.load_dataset(identifymcs_radar(config), decode_times=False, mask_and_scale=False)
         assert int(ds["is_mcs"].values.sum()) == 1
 
     def test_small_cells_in_a_long_feature_are_not_mcs(self, tmp_path):
         stats_path = _build_sparse_trackstats_file(tmp_path)
         config = _make_driver_config(stats_path)
         config.update(mcs_size_method="conv_diameter_sum", mcs_size_thresh=100)
-        ds = xr.open_dataset(identifymcs_radar(config), decode_times=False, mask_and_scale=False)
+        ds = xr.load_dataset(identifymcs_radar(config), decode_times=False, mask_and_scale=False)
         mcs = int(np.where(ds["track_duration"].values == 70)[0][0])
         assert np.all(ds["is_mcs"].values == 0)
         # three cells at every step: multi-cell; the one-cell track: single cell
@@ -1061,7 +1061,7 @@ class TestIdentifymcsRadarConvDiameter:
         stats_path = _build_sparse_trackstats_file(tmp_path)
         config = _make_driver_config(stats_path)
         config.update(mcs_size_method="conv_diameter_sum", mcs_size_thresh=30)
-        ds = xr.open_dataset(identifymcs_radar(config), decode_times=False, mask_and_scale=False)
+        ds = xr.load_dataset(identifymcs_radar(config), decode_times=False, mask_and_scale=False)
         mcs = int(np.where(ds["track_duration"].values == 70)[0][0])
         assert ds["is_mcs"].values[mcs] == 1
         assert ds["track_class"].values[mcs] == CLASS_MCS
@@ -1070,7 +1070,7 @@ class TestIdentifymcsRadarConvDiameter:
     def test_missing_variable_exits_with_a_hint(self, tmp_path):
         stats_path = _build_sparse_trackstats_file(tmp_path)
         sparse_file = os.path.join(stats_path, "trackstats_sparse_20250101.0000_20250101.1200.nc")
-        ds = xr.open_dataset(sparse_file).load()
+        ds = xr.load_dataset(sparse_file).load()
         ds.close()
         ds.drop_vars("conv_diameter_sum").to_netcdf(sparse_file)
         config = _make_driver_config(stats_path)

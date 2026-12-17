@@ -5,7 +5,6 @@ import xarray as xr
 import time
 import logging
 import dask
-from dask.distributed import wait
 from pyflextrkr.ft_utilities import subset_files_timerange
 from pyflextrkr.ftfunctions import anchor_to_reference, fill_reference_gaps
 # from pyflextrkr.matchtbpf_func import matchtbpf_singlefile
@@ -157,6 +156,7 @@ def match_tbpf_tracks(config):
     elif run_parallel >= 1:
         # Trigger dask computation
         final_result = dask.compute(*results)
+        from dask.distributed import wait       # only the parallel mode needs the `distributed` package (the CI environment has none)
         wait(final_result)
     else:
         sys.exit('Valid parallelization flag not provided.')

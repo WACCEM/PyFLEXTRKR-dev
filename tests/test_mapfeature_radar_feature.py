@@ -131,7 +131,7 @@ class TestMapFeatureRadarFeature:
             file_featureclass=file_featureclass,
         )
         assert os.path.isfile(outfile)
-        ds = xr.open_dataset(outfile, decode_times=False, mask_and_scale=False)
+        ds = xr.load_dataset(outfile, decode_times=False, mask_and_scale=False)
 
         assert "dbztracknumber" in ds
         assert "feature_class" in ds
@@ -167,16 +167,16 @@ class TestMapFeatureRadarFeature:
                   'fillval': -9999}
         args = (cloudid_outfile, filebasetime, np.array([0]), np.array([1]), np.array([1]), np.array([0]), np.array([0]),
                 np.array([[2]]), np.array([[0]]), "status explanation", config, outdir, "mcstrack_")
-        ds = xr.open_dataset(map_feature(*args, file_mcsnumber=np.array([7])), decode_times=False, mask_and_scale=False)
+        ds = xr.load_dataset(map_feature(*args, file_mcsnumber=np.array([7])), decode_times=False, mask_and_scale=False)
         number, tracked = ds["mcs_number"].values.squeeze(), ds["cloudtracknumber"].values.squeeze() == 1
         assert np.all(number[tracked] == 7)                                          # the extent of cloudtracknumber, fragment included
         assert np.all(number[F2_ROWS, F2_COLS] == 7) and np.all(number[~tracked] == 0)
         assert ds["mcs_number"].attrs["_FillValue"] == 0 and "MCS number" in ds["mcs_number"].attrs["long_name"]
         # a track that is not an MCS has the number 0: the map is all zero
-        ds = xr.open_dataset(map_feature(*args, file_mcsnumber=np.array([0])), decode_times=False, mask_and_scale=False)
+        ds = xr.load_dataset(map_feature(*args, file_mcsnumber=np.array([0])), decode_times=False, mask_and_scale=False)
         assert not ds["mcs_number"].values.any()
         # not asked for: no map
-        assert "mcs_number" not in xr.open_dataset(map_feature(*args), decode_times=False, mask_and_scale=False)
+        assert "mcs_number" not in xr.load_dataset(map_feature(*args), decode_times=False, mask_and_scale=False)
 
     def test_track_class_map_is_painted_like_feature_class_with_its_own_value(self, tmp_path):
         """feature_class is the class at this time (here 2, multi-cell), track_class the class of the track (1, MCS), constant for the track."""
@@ -186,7 +186,7 @@ class TestMapFeatureRadarFeature:
                   'fillval': -9999}
         args = (cloudid_outfile, filebasetime, np.array([0]), np.array([1]), np.array([1]), np.array([0]), np.array([0]),
                 np.array([[2]]), np.array([[0]]), "status explanation", config, outdir, "mcstrack_")
-        ds = xr.open_dataset(map_feature(*args, file_featureclass=np.array([2]), file_trackclass=np.array([CLASS_MCS])),
+        ds = xr.load_dataset(map_feature(*args, file_featureclass=np.array([2]), file_trackclass=np.array([CLASS_MCS])),
                              decode_times=False, mask_and_scale=False)
         feature_class, track_class = ds["feature_class"].values.squeeze(), ds["track_class"].values.squeeze()
         tracked = ds["cloudtracknumber"].values.squeeze() == 1
@@ -195,7 +195,7 @@ class TestMapFeatureRadarFeature:
         assert track_class[0, 0] == -9999 and ds["track_class"].attrs["_FillValue"] == -9999
         assert "Track class" in ds["track_class"].attrs["long_name"] and "Feature class" in ds["feature_class"].attrs["long_name"]
         # only the track class asked for: no feature_class map
-        ds = xr.open_dataset(map_feature(*args, file_trackclass=np.array([CLASS_MCS])), decode_times=False, mask_and_scale=False)
+        ds = xr.load_dataset(map_feature(*args, file_trackclass=np.array([CLASS_MCS])), decode_times=False, mask_and_scale=False)
         assert "track_class" in ds and "feature_class" not in ds
 
     def test_without_featureclass_arg_omits_output_var(self, tmp_path):
@@ -222,7 +222,7 @@ class TestMapFeatureRadarFeature:
             file_trackstatus, z, z, mz, mz,
             "status explanation", config, pixeltracking_outpath, "mcstrack_",
         )
-        ds = xr.open_dataset(outfile, decode_times=False, mask_and_scale=False)
+        ds = xr.load_dataset(outfile, decode_times=False, mask_and_scale=False)
         assert "dbztracknumber" in ds
         assert "feature_class" not in ds
 
@@ -247,12 +247,12 @@ class TestConvDilateOverwrite:
             cloudid_outfile, filebasetime, np.array([0]), np.array([1]), np.array([1]), z, z,
             np.array([[2]]), np.array([[0]]), "status explanation", config, str(tmp_path) + "/", "mcstrack_",
         )
-        return xr.open_dataset(outfile, decode_times=False, mask_and_scale=False), cloudid_outfile
+        return xr.load_dataset(outfile, decode_times=False, mask_and_scale=False), cloudid_outfile
 
     def test_clusters_are_dilated_further_at_the_overwrite_radius(self, tmp_path):
         ds, cloudid = self._map(tmp_path, 5.0, dx=DX, dy=DX, conv_dilate_overwrite_radius_km=9)
         groups = ds["cell_cluster_number"].values.squeeze()
-        with xr.open_dataset(cloudid, decode_times=False, mask_and_scale=False) as own:
+        with xr.load_dataset(cloudid, decode_times=False, mask_and_scale=False) as own:
             own_groups = own["cell_cluster_number"].values.squeeze()
         np.testing.assert_array_equal(groups, dilate_label_conv_mask(own_groups > 0, 9000.0, DX, DX))
         assert groups[7, 7] == groups[7, 16] > 0              # the two blocks, 15 km apart, are one group at 9 km
@@ -267,7 +267,7 @@ class TestConvDilateOverwrite:
     def test_without_the_option_the_clusters_of_the_cloudid_file_are_copied(self, tmp_path):
         for extra in ({}, {"conv_dilate_overwrite_radius_km": None, "dx": DX, "dy": DX}):
             ds, cloudid = self._map(tmp_path, 5.0, **extra)
-            with xr.open_dataset(cloudid, decode_times=False, mask_and_scale=False) as own:
+            with xr.load_dataset(cloudid, decode_times=False, mask_and_scale=False) as own:
                 np.testing.assert_array_equal(ds["cell_cluster_number"].values, own["cell_cluster_number"].values)
             assert "dilation_radius_km" not in ds["cell_cluster_number"].attrs
             assert "conv_dilate_overwrite_radius_km" not in ds.attrs

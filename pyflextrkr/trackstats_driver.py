@@ -10,7 +10,6 @@ import copy
 import gc
 import logging
 import dask
-from dask.distributed import wait
 from pyflextrkr.trackstats_func import calc_stats_singlefile, adjust_mergesplit_numbers, get_track_startend_status
 from pyflextrkr.ft_utilities import get_pixel_area, get_mean_pixel_length
 
@@ -152,6 +151,7 @@ def trackstats_driver(config):
 
         # Trigger dask computation
         final_result = dask.compute(*results)
+        from dask.distributed import wait       # only the parallel mode needs the `distributed` package (the CI environment has none)
         wait(final_result)
 
     else:

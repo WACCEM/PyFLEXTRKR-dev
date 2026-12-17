@@ -4,7 +4,6 @@ import logging
 import xarray as xr
 import pandas as pd
 import dask
-from dask.distributed import wait
 from pyflextrkr.ft_utilities import subset_files_timerange, convert_to_cftime, precompute_grid_area
 
 def idfeature_driver(config):
@@ -145,6 +144,7 @@ def idfeature_driver(config):
                 result = dask.delayed(id_feature)(ds.isel(time=ifile), config)
                 results.append(result)
             final_result = dask.compute(*results)
+            from dask.distributed import wait       # only the parallel mode needs the `distributed` package (the CI environment has none)
             wait(final_result)
         else:
             sys.exit('Valid parallelization flag not provided')
@@ -189,6 +189,7 @@ def idfeature_driver(config):
                 result = dask.delayed(id_feature)(rawdatafiles[ifile], config)
                 results.append(result)
             final_result = dask.compute(*results)
+            from dask.distributed import wait       # only the parallel mode needs the `distributed` package (the CI environment has none)
             wait(final_result)
         else:
             sys.exit('Valid parallelization flag not provided')
@@ -353,6 +354,7 @@ def _run_idfeature_combined(id_feature, config):
                     result = dask.delayed(id_feature)(ds.isel({time_dimname: [itime]}), config)
                     results.append(result)
                 final_result = dask.compute(*results)
+                from dask.distributed import wait       # only the parallel mode needs the `distributed` package (the CI environment has none)
                 wait(final_result)
                 all_results.extend(final_result)
                 logger.info(f"Batch {ibatch + 1}/{nbatches} done (time steps {istart}-{iend - 1}).")
