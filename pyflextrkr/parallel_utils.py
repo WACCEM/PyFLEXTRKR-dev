@@ -30,8 +30,23 @@ def release_memory():
 
 
 def _run_task(func, task, static):
-    """Worker-side wrapper: call func(task, static), then release memory. Exceptions are returned, not raised,
-    so that a failing task does not poison the worker or the as_completed loop."""
+    """
+    Worker-side wrapper: call func(task, static), then release memory. Exceptions are returned, not raised, so that a failing task
+    does not poison the worker or the as_completed loop.
+
+    Args:
+        func: callable
+            The task function.
+        task: any
+            The task.
+        static: any
+            Read-only data shared by the tasks.
+
+    Returns:
+        result: the return value of func, or None if it raised
+        err: string or None
+            The traceback of the exception, None if func succeeded.
+    """
     try:
         result = func(task, static)
         err = None
@@ -42,6 +57,15 @@ def _run_task(func, task, static):
 
 
 def _total_threads(client):
+    """
+    Number of worker threads of a Dask client (1 if it cannot be asked).
+
+    Args:
+        client: dask.distributed.Client
+
+    Returns:
+        nthreads: int, at least 1
+    """
     try:
         return max(1, sum(client.nthreads().values()))
     except Exception:                                   # noqa: BLE001
@@ -89,6 +113,16 @@ def run_bounded(func, tasks, static=None, run_parallel=0, max_inflight=None, ret
     step = max(1, int(ntasks * log_every))
 
     def report(ndone):
+        """
+        Log the progress (done, elapsed, estimated time left, failed) every `step` tasks and at the end.
+
+        Args:
+            ndone: int
+                Number of tasks done.
+
+        Returns:
+            None
+        """
         if ndone % step == 0 or ndone == ntasks:
             elapsed = time.time() - t0
             eta = elapsed / ndone * (ntasks - ndone)
@@ -126,6 +160,16 @@ def run_bounded(func, tasks, static=None, run_parallel=0, max_inflight=None, ret
     attempts = [0] * ntasks
 
     def submit(i):
+        """
+        Submit task i to the cluster and track its future.
+
+        Args:
+            i: int
+                Task index.
+
+        Returns:
+            None
+        """
         fut = client.submit(_run_task, func, tasks[i], static_future, pure=False)
         pending[fut.key] = (i, fut)
         ac.add(fut)

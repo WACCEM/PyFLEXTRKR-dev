@@ -37,10 +37,35 @@ FIX_TITLE = "keep merge/split fragments that do not coexist with their root"
 
 
 def git(repo, *args):
+    """
+    Run a git command in a repository.
+
+    Args:
+        repo: string or Path
+            The git checkout.
+        *args: strings
+            The git arguments.
+
+    Returns:
+        output: string
+            Standard output, stripped.
+    """
     return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
 def resolve_old_rev(repo, title):
+    """
+    The parent of the last commit whose message contains `title` (the revision before a fix). Exits if there is none.
+
+    Args:
+        repo: string or Path
+            The git checkout.
+        title: string
+            Text of the commit message.
+
+    Returns:
+        sha: string
+    """
     sha = git(repo, "log", "--format=%H", "-1", f"--grep={title}")
     if not sha:
         sys.exit(f"no commit with '{title}' in its title found in {repo}; pass --old-rev")
@@ -48,7 +73,20 @@ def resolve_old_rev(repo, title):
 
 
 def export_revision(repo, rev, dest):
-    """git archive <rev> pyflextrkr runscripts | tar -x -C dest"""
+    """
+    git archive <rev> pyflextrkr runscripts | tar -x -C dest. Exits if git archive fails.
+
+    Args:
+        repo: string or Path
+            The git checkout.
+        rev: string
+            Revision.
+        dest: Path
+            Output folder.
+
+    Returns:
+        None
+    """
     dest.mkdir(parents=True, exist_ok=True)
     arc = subprocess.Popen(["git", "-C", str(repo), "archive", rev, "pyflextrkr", "runscripts"], stdout=subprocess.PIPE)
     subprocess.run(["tar", "-x", "-C", str(dest)], stdin=arc.stdout, check=True)
@@ -59,7 +97,16 @@ def export_revision(repo, rev, dest):
 
 
 def link_tree(src, dst):
-    """Hard-link every file of src into dst (copy when linking across file systems is not possible)."""
+    """
+    Hard-link every file of src into dst (copy when linking across file systems is not possible).
+
+    Args:
+        src: string or Path
+        dst: Path
+
+    Returns:
+        n_link, n_copy: int
+    """
     dst.mkdir(parents=True, exist_ok=True)
     n_link = n_copy = 0
     for entry in os.scandir(src):
@@ -78,6 +125,13 @@ def link_tree(src, dst):
 
 
 def main():
+    """
+    Command line: make the work folder of a comparison of two code revisions on the same tracking input (code_old, code_new, old,
+    new; see the module docstring).
+
+    Returns:
+        None
+    """
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--workdir", required=True, help="directory to create (code_old, code_new, old, new)")
     ap.add_argument("--source-root", required=True,

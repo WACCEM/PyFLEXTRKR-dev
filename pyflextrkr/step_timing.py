@@ -267,6 +267,12 @@ class StepTimer:
         self.extra.update(kwargs)
 
     def __enter__(self):
+        """
+        Start the step: the wall clock, the resource counters of the process tree and, if profile_dir is set, the profilers.
+
+        Returns:
+            self: StepTimer
+        """
         self._t0 = time.perf_counter()
         self._iso0 = _utc_now()
         if psutil is not None:
@@ -291,6 +297,16 @@ class StepTimer:
         return self
 
     def __exit__(self, exc_type, exc, tb):
+        """
+        End the step: write its line (status, wall time, resources and the extra fields) to the ledger and stop the profilers.
+        Exceptions are not handled (they propagate).
+
+        Args:
+            exc_type, exc, tb: the exception of the step, or None.
+
+        Returns:
+            False
+        """
         wall = time.perf_counter() - self._t0
         # Status of the step; exceptions are re-raised (return False below)
         if exc_type is None:

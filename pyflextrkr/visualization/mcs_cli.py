@@ -37,6 +37,19 @@ from pyflextrkr.visualization import mcs_map
 #-----------------------------------------------------------------------
 def parse_cmd_args(argv=None, legacy_name=None):
     # Define and retrieve the command-line arguments...
+    """
+    Parse and check the command-line arguments of plot_mcs_tracks.py.
+
+    Args:
+        argv: list of strings (default: None = sys.argv[1:])
+            Command-line arguments.
+        legacy_name: string (default: None)
+            Name of an earlier script that calls this one (for its deprecation message).
+
+    Returns:
+        args: dictionary
+            The arguments by name.
+    """
     parser = argparse.ArgumentParser(
         description="Plot MCS tracks on Tb & precipitation (or radar reflectivity) snapshots for a user-defined subset domain."
     )

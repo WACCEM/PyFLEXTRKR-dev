@@ -540,7 +540,19 @@ def fig_campaign(data, outdir, name):
     narrow = {}
 
     def draw_row(ax, segs, key):
-        """Stacked segments of one row with the minutes and node-hours in them (a call-out below the bar where the segment is too narrow)."""
+        """
+        Stacked segments of one row with the minutes and node-hours in them (a call-out below the bar where the segment is too narrow).
+
+        Args:
+            ax: matplotlib Axes
+            segs: list of (step, node-hours, wall minutes)
+                Segments of the row, left to right.
+            key: string
+                Key of the row (its run).
+
+        Returns:
+            None
+        """
         left, short = 0.0, []
         for step, nh, wall_min in segs:
             bar(ax, 0, left, nh, bar_h, STEP_COLOR[step])
@@ -720,6 +732,18 @@ def timeline_layout(c):
     state = {"left": start, "segs": []}
 
     def add(step, minutes):
+        """
+        Append a segment of the stats job to the clock row (state), after the previous one; nothing for a step without time.
+
+        Args:
+            step: string
+                Step name.
+            minutes: float or None
+                Wall time of the step [min].
+
+        Returns:
+            None
+        """
         if minutes and minutes > 0:
             state["segs"].append((step, state["left"], minutes / 60.0))
             state["left"] += minutes / 60.0

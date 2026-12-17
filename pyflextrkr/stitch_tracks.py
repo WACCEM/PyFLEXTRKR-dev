@@ -67,6 +67,13 @@ def read_period(path):
 def _timegap_hours(attrs):
     """
     The timegap [hour] stored in the attributes of a tracknumbers file ('0.25-hours').
+
+    Args:
+        attrs: dictionary
+            Global attributes of the file.
+
+    Returns:
+        timegap: float
     """
     return float(str(attrs["timegap"]).split("-")[0])
 
@@ -118,6 +125,15 @@ def _column_before_last(blocks):
 def _relabel(arr, mapping):
     """
     Replace the track numbers (values > 0) of an array by mapping[number]; fill values stay.
+
+    Args:
+        arr: numpy array of int
+            Track numbers.
+        mapping: numpy array of int
+            New number of each old number (index = old number).
+
+    Returns:
+        out: numpy array of int
     """
     out = arr.copy()
     positive = arr > 0

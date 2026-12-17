@@ -23,7 +23,16 @@ from pyflextrkr.ft_utilities import subset_files_timerange
 
 
 def _epoch_seconds(values):
-    """Time values (numpy datetime64, cftime, or numbers that are already Epoch seconds) as float Epoch seconds."""
+    """
+    Time values (numpy datetime64, cftime, or numbers that are already Epoch seconds) as float Epoch seconds.
+
+    Args:
+        values: array-like
+            Times: datetime64 (NaT becomes NaN), cftime objects (standard calendar) or numbers.
+
+    Returns:
+        seconds: numpy array of float
+    """
     values = np.asarray(values)
     if np.issubdtype(values.dtype, np.datetime64):
         nat = np.isnat(values)
@@ -104,14 +113,40 @@ class NetCDFFileSource:
 
     @property
     def grid_shape(self):
+        """
+        The shape of the grid (ny, nx), from the first record (read once).
+
+        Returns:
+            shape: tuple of int
+        """
         if self._grid_shape is None:
             self._grid_shape = self.read(0).shape
         return self._grid_shape
 
     def filename(self, i):
+        """
+        The file of a record.
+
+        Args:
+            i: int
+                Record index.
+
+        Returns:
+            path: string
+        """
         return self._files[i]
 
     def read(self, i):
+        """
+        Read one time record of the data variable on the grid, with the scale and offset applied.
+
+        Args:
+            i: int
+                Record index (0 to nrecords - 1, in time order).
+
+        Returns:
+            values: numpy array [ny, nx] of float32
+        """
         with xr.open_dataset(self._files[i], decode_times=False) as ds:
             da = ds[self.varname]
             if self.time_dimname in da.dims:
@@ -125,6 +160,25 @@ class NetCDFFileSource:
 class ZarrSource:
     def __init__(self, path, varname="precipitation", time_varname="time", start_basetime=None, end_basetime=None,
                  scale=1.0, offset=0.0):
+        """
+        A data source of the records of one variable in a Zarr store, in time order, optionally limited to a period.
+
+        Args:
+            path: string
+                Path of the Zarr store.
+            varname: string (default: "precipitation")
+                Data variable.
+            time_varname: string (default: "time")
+                Time coordinate (datetime64, cftime or Epoch seconds).
+            start_basetime: float (default: None)
+                First time kept [Epoch seconds]; None: from the start.
+            end_basetime: float (default: None)
+                Last time kept [Epoch seconds]; None: to the end.
+            scale: float (default: 1.0)
+                Factor applied to the values (e.g. to convert units).
+            offset: float (default: 0.0)
+                Offset added after the scale.
+        """
         self.path = path
         self.varname = varname
         self.time_varname = time_varname
@@ -148,12 +202,38 @@ class ZarrSource:
 
     @property
     def grid_shape(self):
+        """
+        The shape of the grid (ny, nx) of the variable.
+
+        Returns:
+            shape: tuple of int
+        """
         return tuple(self._grid_shape)
 
     def filename(self, i):
+        """
+        A name of a record for the log: <path>[<index in the store>].
+
+        Args:
+            i: int
+                Record index.
+
+        Returns:
+            name: string
+        """
         return f"{self.path}[{int(self._index[i])}]"
 
     def read(self, i):
+        """
+        Read one time record of the data variable on the grid, with the scale and offset applied.
+
+        Args:
+            i: int
+                Record index (0 to nrecords - 1, in time order).
+
+        Returns:
+            values: numpy array [ny, nx] of float32
+        """
         ds = _open_zarr_cached(self.path)
         values = np.asarray(ds[self.varname].isel({self._time_dimname: int(self._index[i])}).values, dtype=np.float32)
         if self.scale != 1.0 or self.offset != 0.0:
@@ -165,6 +245,16 @@ _ZARR_CACHE = {}
 
 
 def _open_zarr_cached(path):
+    """
+    Open a Zarr store once per process (the workers read many records of the same store) and keep it.
+
+    Args:
+        path: string
+            Path of the Zarr store.
+
+    Returns:
+        ds: xarray Dataset (lazy, not chunked)
+    """
     if path not in _ZARR_CACHE:
         _ZARR_CACHE[path] = xr.open_zarr(path, chunks=None)
     return _ZARR_CACHE[path]

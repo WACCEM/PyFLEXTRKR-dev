@@ -734,10 +734,31 @@ class _LazyLabelPositions(dict):
     """
 
     def __init__(self, segments):
+        """
+        A lazy map of label -> pixel positions of a labeled array.
+
+        Args:
+            segments: numpy array of int
+                Labeled array (0 = background).
+        """
         super().__init__()
         self._segments = segments
 
     def __missing__(self, label):
+        """
+        The positions of a label that is asked for the first time (dict stores the result).
+
+        Args:
+            label: int
+                Label (0, the background, is never computed: KeyError).
+
+        Returns:
+            positions: tuple of numpy arrays
+                np.where(segments == label).
+
+        Raises:
+            KeyError: label 0.
+        """
         if label == 0:
             # Original never populated background at all (explicit `if
             # label != 0` guard) - preserve that as a KeyError, not a

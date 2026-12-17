@@ -35,6 +35,13 @@ class PreloadImports(WorkerPlugin):
     name = "pyflextrkr-preload-imports"
 
     def __init__(self, modules=DEFAULT_MODULES):
+        """
+        The plugin with its modules.
+
+        Args:
+            modules: sequence of str (default: DEFAULT_MODULES)
+                Names of the modules to import, in order.
+        """
         self.modules = tuple(modules)
 
     def setup(self, worker):

@@ -29,6 +29,18 @@ from pyflextrkr.trackpcp_driver import compute_class_maps
 
 
 def main():
+    """
+    Command line: the class maps of one month (or of the whole tracking period) for a tracking config and a trackpcp config.
+
+    Args (command line):
+        tracking_config, trackpcp_config: the two config files
+        --year, --month: a calendar month inside the tracking period (default: the whole period)
+        --workers: Dask workers (default: nprocesses of the configs, 0 = serial)
+        --outfile: output file (default: the name of trackpcp_driver)
+
+    Returns:
+        None
+    """
     setup_logging()
     logger = logging.getLogger(__name__)
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])

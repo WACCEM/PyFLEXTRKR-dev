@@ -39,8 +39,25 @@ PF_NAMES = [
 # Reading and ownership
 ########################################################################################################################
 def read_pixel_file(filename, mask_varname, conv_varname=None, cov_varname=None):
-    """Track-number mask (int32, 0 = none), optional convective variable and optional data-coverage mask (bool: the
-    coverage variable, e.g. the radar reflectivity, has a value) of one pixel-level file."""
+    """
+    Track-number mask (int32, 0 = none), optional convective variable and optional data-coverage mask (bool: the coverage
+    variable, e.g. the radar reflectivity, has a value) of one pixel-level file.
+
+    Args:
+        filename: string
+            Pixel-level file.
+        mask_varname: string
+            Track-number mask variable.
+        conv_varname: string (default: None)
+            Convective variable; None: not read.
+        cov_varname: string (default: None)
+            Coverage variable; None: not read.
+
+    Returns:
+        mask: numpy array [ny, nx] of int32
+        conv: numpy array [ny, nx] or None
+        cov: numpy array [ny, nx] of bool or None
+    """
     with xr.open_dataset(filename, decode_times=False, mask_and_scale=False) as ds:
         mask = np.asarray(ds[mask_varname].values).squeeze()
         conv = np.asarray(ds[conv_varname].values).squeeze() if conv_varname else None
@@ -137,7 +154,21 @@ def window_owner(masks, convs, select_lut, rank_lut, conv_value=4):
 # Statistics of a variable over the swath of every track
 ########################################################################################################################
 def parse_stat(name):
-    """'mean' -> ('mean', None); 'p95' -> ('percentile', 95.0)"""
+    """
+    Parse the name of a statistic: 'mean' -> ('mean', None); 'p95' -> ('percentile', 95.0).
+
+    Args:
+        name: string
+            count, area, mean, median, min, max, sum, std or pNN.
+
+    Returns:
+        kind: string
+        q: float or None
+            The percentile of pNN.
+
+    Raises:
+        ValueError: an unknown statistic.
+    """
     if len(name) > 1 and name[0] == "p" and name[1:].replace(".", "", 1).isdigit():
         return "percentile", float(name[1:])
     if name in ("count", "area", "mean", "median", "min", "max", "sum", "std"):
@@ -146,7 +177,23 @@ def parse_stat(name):
 
 
 def group_by_track(trk, pix, conv):
-    """Owner entries sorted by track; returns trk_s, pix_s, conv_s, starts, ends."""
+    """
+    Owner entries (pixel, track) sorted by track, with the start and end of each track's group.
+
+    Args:
+        trk: numpy array of int
+            Track number of each entry.
+        pix: numpy array of int
+            Flat pixel index of each entry.
+        conv: numpy array
+            Convective flag or value of each entry.
+
+    Returns:
+        trk_s, pix_s, conv_s: numpy arrays
+            The entries sorted by track (stable).
+        starts, ends: numpy arrays of int
+            First and one-past-last entry of each track.
+    """
     order = np.argsort(trk, kind="stable")
     trk_s, pix_s, conv_s = trk[order], pix[order], conv[order]
     if trk_s.size == 0:
@@ -222,7 +269,25 @@ def reduce_by_track(trk_s, pix_s, conv_s, starts, ends, field_flat, area, stats,
 
 
 def track_patches(pix_s, starts, ends, nx):
-    """Yield (j, y0, x0, iy, ix) with the bounding box origin and the local indices of the pixels of group j."""
+    """
+    Yield (j, y0, x0, iy, ix) with the bounding box origin and the local indices of the pixels of group j.
+
+    Args:
+        pix_s: numpy array of int
+            Flat pixel indices sorted by track (group_by_track).
+        starts, ends: numpy arrays of int
+            Groups of the tracks.
+        nx: int
+            Grid width.
+
+    Yields:
+        j: int
+            Group index.
+        y0, x0: int
+            Bounding box origin.
+        iy, ix: numpy arrays of int
+            Pixel indices inside the box.
+    """
     for j in range(starts.size):
         p = pix_s[starts[j]:ends[j]]
         iy, ix = p // nx, p % nx
@@ -400,8 +465,24 @@ def precip_features(rain, swath, conv, y0, x0, lon, lat, pixel_area, pixel_lengt
 
 
 def _window_inputs(task, static):
-    """Data field, owner of one window (with owner["covered"]: bool map of pixels with a coverage value in at least one
-    step, or None), and the class lookup of the window."""
+    """
+    Data field, owner of one window (with owner["covered"]: bool map of pixels with a coverage value in at least one step, or
+    None), and the class lookup of the window.
+
+    Args:
+        task: dictionary
+            The window (data_index, files and the track numbers).
+        static: dictionary
+            Read-only data of the step (source, mask_varname, conv_varname, cov_varname, ...).
+
+    Returns:
+        field: numpy array [ny, nx]
+            The data record.
+        owner: dictionary
+            The owner track of each pixel of the window (trk, pix, conv, covered, ...).
+        cls: numpy array or None
+            Class of each track of the window.
+    """
     source = static["source"]
     field = source.read(task["data_index"])
     masks, convs, covs = [], ([] if static.get("conv_varname") else None), []
@@ -458,6 +539,18 @@ def trackpcp_stats_window(task, static):
     gok = (gpos < ntr) & (tracks[np.minimum(gpos, ntr - 1)] == gtracks) if ntr else np.zeros(0, dtype=bool)
 
     def put(name, values):
+        """
+        Store the values of the track groups in out[name], as a float32 array of the window's tracks (NaN for the other tracks).
+
+        Args:
+            name: string
+                Output variable.
+            values: array-like
+                One value per track group.
+
+        Returns:
+            None
+        """
         arr = np.full(ntr, np.nan, dtype=np.float32)
         arr[gpos[gok]] = np.asarray(values, dtype=np.float32)[gok]
         out[name] = arr

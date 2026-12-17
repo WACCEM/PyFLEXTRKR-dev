@@ -35,7 +35,19 @@ PIXEL_KM2 = 9.0     # area of one grid cell [km^2] (3 km x 3 km)
 
 
 def configure(workdir, pixel_km2=9.0):
-    """Read the dates and file names from the config that setup_comparison.py wrote for the new version."""
+    """
+    Read the dates and file names from the config that setup_comparison.py wrote for the new version (sets the module globals M, DATES,
+    STATS_NAME, PIX_DIR, PIX_BASE, PIXEL_KM2).
+
+    Args:
+        workdir: string
+            Work folder of setup_comparison.py.
+        pixel_km2: float (default: 9.0)
+            Area of a grid cell [km^2].
+
+    Returns:
+        None
+    """
     import yaml
     global M, DATES, STATS_NAME, PIX_DIR, PIX_BASE, PIXEL_KM2
     M = os.path.abspath(workdir)
@@ -48,11 +60,29 @@ def configure(workdir, pixel_km2=9.0):
 
 
 def stamp(path):
-    """YYYYMMDD_HHMMSS of a pixel-level file or figure name."""
+    """
+    YYYYMMDD_HHMMSS of a pixel-level file or figure name.
+
+    Args:
+        path: string
+
+    Returns:
+        stamp: string
+    """
     return re.search(r"(\d{8}_\d{6})", os.path.basename(path)).group(1)
 
 
 def hhmm(t):
+    """
+    A time as 'MM-DD HH:MM' (UTC).
+
+    Args:
+        t: float
+            Epoch seconds.
+
+    Returns:
+        text: string
+    """
     return datetime.datetime.utcfromtimestamp(float(t)).strftime("%m-%d %H:%M")
 
 
@@ -60,12 +90,36 @@ def hhmm(t):
 # Track lookup
 ###############################################################################
 def open_stats(version):
+    """
+    Open the MCS statistics file of a version (raw values, no time decoding).
+
+    Args:
+        version: string
+            "old" or "new".
+
+    Returns:
+        ds: xarray Dataset
+    """
     return xr.open_dataset(f"{M}/{version}/{STATS_NAME}", decode_times=False, mask_and_scale=False)
 
 
 def find_old_index(new, old, idx_new):
-    """Row of the same MCS in the old stats: MCS tracks are identical in both versions, so match on
-    their per-time basetime and cloudnumber (track numbers differ because released fragments are now kept)."""
+    """
+    Row of the same MCS in the old stats: MCS tracks are identical in both versions, so match on their per-time basetime and
+    cloudnumber (track numbers differ because released fragments are now kept).
+
+    Args:
+        new, old: xarray Datasets
+            Statistics of the two versions.
+        idx_new: int
+            Track index in the new statistics.
+
+    Returns:
+        idx_old: int
+
+    Raises:
+        RuntimeError: no single match.
+    """
     n_bt = new["base_time"].values[idx_new]
     n_cn = new["cloudnumber"].values[idx_new]
     o_bt = old["base_time"].values
@@ -77,7 +131,21 @@ def find_old_index(new, old, idx_new):
 
 
 def attached_series(ds, idx, dur):
-    """Per-time own area, attached fragment count and attached fragment area for one track [km^2]."""
+    """
+    Per-time own area, attached fragment count and attached fragment area for one track [km^2].
+
+    Args:
+        ds: xarray Dataset
+            Statistics.
+        idx: int
+            Track index.
+        dur: int
+            Track duration [steps].
+
+    Returns:
+        series: dictionary of numpy arrays [dur]
+            own_area, merge_n, merge_area, split_n, split_area, attached_n, attached_area.
+    """
     own = ds["area"].values[idx, :dur].astype(float)
     out = {"own_area": own}
     for kind in ("merge", "split"):
@@ -92,6 +160,19 @@ def attached_series(ds, idx, dur):
 
 
 def pixel_file_for(epoch, files_epoch, files):
+    """
+    The pixel-level file of a time (within 3 s).
+
+    Args:
+        epoch: float
+            Epoch seconds.
+        files_epoch: numpy array of float
+            Times of the files.
+        files: list of strings
+
+    Returns:
+        path: string or None
+    """
     i = int(np.argmin(np.abs(files_epoch - epoch)))
     if abs(files_epoch[i] - epoch) > 3:
         return None
@@ -102,7 +183,23 @@ def pixel_file_for(epoch, files_epoch, files):
 # One frame
 ###############################################################################
 def frame_task(fp_old, fp_new, old_tn, new_tn, figname, title_extra):
-    """Make the 3-panel figure for one frame and return per-frame metrics."""
+    """
+    Make the 3-panel figure for one frame and return per-frame metrics.
+
+    Args:
+        fp_old, fp_new: string or None
+            Pixel-level files of the two versions at this time.
+        old_tn, new_tn: int
+            Track number of the MCS in each version.
+        figname: string
+            Output figure.
+        title_extra: string
+            Text before the time in the title.
+
+    Returns:
+        metrics: dictionary
+            Pixel counts of the frame (the mask of each version, the differences, the feature pixels without a track).
+    """
     import matplotlib
     matplotlib.use("agg")
     import matplotlib.pyplot as plt
@@ -174,9 +271,38 @@ def frame_task(fp_old, fp_new, old_tn, new_tn, figname, title_extra):
     metrics["recovered_in_window_px"] = int(recovered_s.sum())
 
     def perimeter(mask, width=1):
+        """
+        The perimeter pixels of a mask.
+
+        Args:
+            mask: numpy array [ny, nx] of bool
+            width: int (default: 1)
+                Width [pixels].
+
+        Returns:
+            per: numpy array [ny, nx] of bool
+        """
         return mask & ~binary_erosion(mask, iterations=width)
 
     def draw_mask_outline(ax, mask, color, width=1, zorder=5, halo=True):
+        """
+        Draw the outline of a mask (with a white halo).
+
+        Args:
+            ax: cartopy GeoAxes
+                The panel.
+            mask: numpy array [ny, nx] of bool
+                The pixels.
+            color: color
+            width: int (default: 1)
+                Outline width [pixels].
+            zorder: int (default: 5)
+            halo: bool (default: True)
+                Draw a halo around the outline.
+
+        Returns:
+            None
+        """
         if not mask.any():
             return
         per = perimeter(mask, width)
@@ -190,6 +316,22 @@ def frame_task(fp_old, fp_new, old_tn, new_tn, figname, title_extra):
                       transform=ccrs.PlateCarree(), zorder=zorder + 0.1, shading="auto")
 
     def draw_fill(ax, mask, color, alpha, zorder):
+        """
+        Shade a mask with one color.
+
+        Args:
+            ax: cartopy GeoAxes
+                The panel.
+            mask: numpy array [ny, nx] of bool
+                The pixels.
+            color: color
+            alpha: float
+                Opacity.
+            zorder: int
+
+        Returns:
+            None
+        """
         if not mask.any():
             return
         ax.pcolormesh(lon_s, lat_s, np.ma.masked_where(~mask, np.ones(mask.shape)),
@@ -264,6 +406,21 @@ def frame_task(fp_old, fp_new, old_tn, new_tn, figname, title_extra):
 # Summary figures
 ###############################################################################
 def make_timeseries(rows, ser_old, ser_new, tn_new, tn_old, outfile):
+    """
+    Figure of the time series of the frame metrics and of the attached fragments of the MCS in both versions.
+
+    Args:
+        rows: list of dictionaries
+            Metrics of the frames (frame_task) with their time.
+        ser_old, ser_new: dictionaries
+            attached_series of the MCS in each version.
+        tn_new, tn_old: int
+            Track numbers.
+        outfile: string
+
+    Returns:
+        None
+    """
     import matplotlib
     matplotlib.use("agg")
     import matplotlib.pyplot as plt
@@ -307,6 +464,19 @@ def make_timeseries(rows, ser_old, ser_new, tn_new, tn_old, outfile):
 
 
 def make_montage(frame_pngs, outfile, scale=0.55):
+    """
+    Stack frame figures vertically into one image.
+
+    Args:
+        frame_pngs: list of strings
+            The figures.
+        outfile: string
+        scale: float (default: 0.55)
+            Size factor of the figures.
+
+    Returns:
+        None
+    """
     from PIL import Image
     ims = [Image.open(p).convert("RGB") for p in frame_pngs]
     ims = [im.resize((int(im.width * scale), int(im.height * scale)), Image.LANCZOS) for im in ims]
@@ -324,6 +494,16 @@ def make_montage(frame_pngs, outfile, scale=0.55):
 # All MCS tracks: how much do the attached fragments change?
 ###############################################################################
 def all_mcs_summary(old, new):
+    """
+    Attached fragment points and areas of every MCS in both versions.
+
+    Args:
+        old, new: xarray Datasets
+            Statistics of the two versions.
+
+    Returns:
+        rows: list of dictionaries
+    """
     out = []
     mcs_new = np.where(new["is_mcs"].values == 1)[0]
     for k in mcs_new:
@@ -345,6 +525,13 @@ def all_mcs_summary(old, new):
 # What would the Tb-style attach logic (identifymcs.py / link_mergesplit_tracks.py) do on this data?
 ###############################################################################
 def tb_style_quantification():
+    """
+    How many fragments the Tb-style merge/split logic would attach to an MCS (direct children of an MCS root, and chain members
+    whose root is an MCS but whose parent is another fragment), from the sparse statistics of the new version.
+
+    Returns:
+        res: dictionary
+    """
     sys.path.insert(0, f"{M}/code_new")
     from pyflextrkr.ft_utilities import load_sparse_trackstats
     from pyflextrkr import identifymcs_radar as im
@@ -391,6 +578,13 @@ def tb_style_quantification():
 
 ###############################################################################
 def main():
+    """
+    Command line: the pixel masks of one MCS track in the previous and the current merge/split code (--workdir, --outdir, --tn,
+    --workers, --pixel-km2): the frame figures, the montage, the time series and the summaries.
+
+    Returns:
+        None
+    """
     ap = argparse.ArgumentParser(description="Previous vs current merge/split code: pixel masks of one MCS track")
     ap.add_argument("--workdir", required=True, help="work directory made by setup_comparison.py")
     ap.add_argument("--outdir", required=True, help="output directory (a track<TN> folder is made inside)")
@@ -423,6 +617,17 @@ def main():
 
     # pixel files of each version for the track's times
     def file_index(version):
+        """
+        The pixel-level files of a version and their times.
+
+        Args:
+            version: string
+                "old" or "new".
+
+        Returns:
+            files: list of strings
+            epochs: numpy array of float
+        """
         fl = sorted(glob.glob(f"{M}/{version}/{PIX_DIR}{PIX_BASE}*.nc"))
         ep = np.array([calendar.timegm(time.strptime(stamp(p), "%Y%m%d_%H%M%S")) for p in fl], dtype=float)
         return fl, ep

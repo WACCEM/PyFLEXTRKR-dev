@@ -59,7 +59,16 @@ def release_noncoexisting_fragments_flat(parent_idx, link_type, is_fragment, bas
     valid_cache = {}
 
     def valid_times(i):
-        """Base times of the valid entries of track i (cached)."""
+        """
+        Base times of the valid entries of track i (not 0, not NaN), computed once and kept.
+
+        Args:
+            i: int
+                Track index.
+
+        Returns:
+            times: numpy array of float
+        """
         if i not in valid_cache:
             row = basetime[offsets[i]:offsets[i + 1]]
             valid_cache[i] = row[(row != 0) & (~np.isnan(row))]

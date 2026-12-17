@@ -333,6 +333,20 @@ def fig_compare_steps(data, outdir, name):
 
 
 def _fig_compare_steps(data, outdir, name):
+    """
+    Figure: the node-hours of each step, the previous workflow against the new one (one bar per run).
+
+    Args:
+        data: dictionary
+            The collected runs of the comparison (runs, tag).
+        outdir: string
+            Output folder.
+        name: string
+            Name of the case in the file name, perf_tbpf_<name>_compare_*.
+
+    Returns:
+        The return value of make_performance_tbpf_figures.save (the files written).
+    """
     runs = data["runs"]
     costs = {r["key"]: step_node_hours(r) for r in runs}
     steps = [s for s in COMPARED_STEPS + (OTHER,) if any(s in c for c in costs.values())]
@@ -415,6 +429,20 @@ def fig_compare_clock(data, outdir, name):
 
 
 def _fig_compare_clock(data, outdir, name):
+    """
+    Figure: the year in compute time, one row per way to track it, its jobs one after the other (queue waits not counted).
+
+    Args:
+        data: dictionary
+            The collected runs of the comparison (runs, tag).
+        outdir: string
+            Output folder.
+        name: string
+            Name of the case in the file name, perf_tbpf_<name>_compare_*.
+
+    Returns:
+        The return value of make_performance_tbpf_figures.save (the files written).
+    """
     runs = data["runs"]
     F.setup()
     fig = plt.figure(figsize=(12.0, 4.8))

@@ -347,6 +347,14 @@ def config_files(config_file):
     def find(step_base):
         """
         The entry of one step, from (step name, file base name): which of its two files exists.
+
+        Args:
+            step_base: tuple of 2 strings
+                (step name, file base name).
+
+        Returns:
+            entry: dictionary
+                step, path (the .rows folder, or the .nc file if only it exists), exists, dense (the .nc file or None).
         """
         step, base = step_base
         stem = os.path.join(folder, f"{base}{config['startdate']}_{config['enddate']}")
@@ -576,6 +584,14 @@ def format_files(files, width=None):
     def describe(file):
         """
         The cells tracks, size and note of one file.
+
+        Args:
+            file: dictionary
+                An entry of find (path, exists).
+
+        Returns:
+            cells: list of 3 strings
+                Number of tracks, size, note.
         """
         tracks, size, note = "", "", "missing"
         if file["exists"] and file["path"].endswith(".nc"):

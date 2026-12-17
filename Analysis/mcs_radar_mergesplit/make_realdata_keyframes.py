@@ -45,7 +45,16 @@ DEFAULT_FRAMES = [("4525", "2025-05-02T19:00:43"), ("4525", "2025-05-02T15:20:39
 
 
 def label_edges(lab):
-    """Outline pixels of every labelled region separately: labelled pixels with a 4-neighbour of another label."""
+    """
+    Outline pixels of every labelled region separately: labelled pixels with a 4-neighbour of another label.
+
+    Args:
+        lab: numpy array [ny, nx] of int
+            Labels (0 = none).
+
+    Returns:
+        edge: numpy array [ny, nx] of bool
+    """
     p = np.pad(lab, 1, mode="constant", constant_values=0)
     c = p[1:-1, 1:-1]
     edge = np.zeros(c.shape, dtype=bool)
@@ -56,12 +65,37 @@ def label_edges(lab):
 
 
 def file_index(version):
+    """
+    The pixel-level files of a version and their times.
+
+    Args:
+        version: string
+            "old" or "new".
+
+    Returns:
+        files: list of strings
+        epoch: numpy array of float
+    """
     files = sorted(glob.glob(f"{amd.M}/{version}/{amd.PIX_DIR}{amd.PIX_BASE}*.nc"))
     epoch = np.array([calendar.timegm(time.strptime(amd.stamp(p), "%Y%m%d_%H%M%S")) for p in files], dtype=float)
     return files, epoch
 
 
 def attached_cloudnumbers(ds, k, t):
+    """
+    The cloud numbers of the fragments attached to a track at one time.
+
+    Args:
+        ds: xarray Dataset
+            Statistics.
+        k: int
+            Track index.
+        t: int
+            Time index.
+
+    Returns:
+        cloudnumbers: list of int
+    """
     out = []
     for kind in ("merge", "split"):
         out += [int(v) for v in ds[f"{kind}_cloudnumber"].values[k, t, :] if v > 0]
@@ -69,7 +103,23 @@ def attached_cloudnumbers(ds, k, t):
 
 
 def frame_data(old, new, tn, when, index):
-    """Everything one row needs: windowed arrays and the counts."""
+    """
+    Everything one row needs: windowed arrays and the counts.
+
+    Args:
+        old, new: xarray Datasets
+            Statistics of the two versions.
+        tn: int
+            MCS track number in the current statistics (exits if it is not an MCS).
+        when: string
+            Time (YYYY-MM-DDTHH:MM:SS) or "auto" (the time with the most fragments folded in).
+        index: dictionary
+            Pixel-level files of the versions (file_index).
+
+    Returns:
+        d: dictionary
+            lon, lat, dbz, ext, counts, px_km2 and the label maps of the window.
+    """
     k_new = tn - 1
     dur = int(new["track_duration"].values[k_new])
     if int(new["is_mcs"].values[k_new]) != 1:
@@ -134,6 +184,24 @@ def frame_data(old, new, tn, when, index):
 
 
 def draw_edges(ax, d, edge, color, zorder, halo=True, alpha=1.0):
+    """
+    Draw outline pixels (with a black halo).
+
+    Args:
+        ax: cartopy GeoAxes
+            The panel.
+        d: dictionary
+            Windowed data of the row (frame_data: lon, lat).
+        edge: numpy array of bool
+            The outline pixels.
+        color: color
+        zorder: int
+        halo: bool (default: True)
+        alpha: float (default: 1.0)
+
+    Returns:
+        None
+    """
     if not edge.any():
         return
     if halo:
@@ -145,12 +213,39 @@ def draw_edges(ax, d, edge, color, zorder, halo=True, alpha=1.0):
 
 
 def draw_fill(ax, d, mask, color, alpha, zorder):
+    """
+    Shade a mask with one color.
+
+    Args:
+        ax: cartopy GeoAxes
+            The panel.
+        d: dictionary
+            Windowed data of the row (frame_data: lon, lat).
+        mask: numpy array of bool
+        color: color
+        alpha: float
+        zorder: int
+
+    Returns:
+        None
+    """
     if mask.any():
         ax.pcolormesh(d["lon"], d["lat"], np.ma.masked_where(~mask, np.ones(mask.shape)), cmap=ListedColormap([color]),
                       vmin=0, vmax=1, alpha=alpha, transform=ccrs.PlateCarree(), zorder=zorder, shading="auto")
 
 
 def render(frames, outfile):
+    """
+    Draw the figure: one row per frame (reflectivity with the folded and the standalone fragments).
+
+    Args:
+        frames: list of dictionaries
+            Rows (frame_data).
+        outfile: string
+
+    Returns:
+        None
+    """
     n = len(frames)
     levels = np.arange(-10, 70.1, 5)
     cmap = plt.get_cmap("gist_ncar")
@@ -212,6 +307,13 @@ def render(frames, outfile):
 
 
 def main():
+    """
+    Command line: the real-data figure of fragments folded into an MCS against fragments that stay standalone (--workdir, --outdir,
+    --frame TN TIME, repeated per row, --pixel-km2).
+
+    Returns:
+        None
+    """
     ap = argparse.ArgumentParser(description="Real-data figure: fragments folded into an MCS vs fragments that stay standalone")
     ap.add_argument("--workdir", required=True, help="directory made by setup_comparison.py and filled by run_tree.py")
     ap.add_argument("--outdir", required=True, help="output directory")

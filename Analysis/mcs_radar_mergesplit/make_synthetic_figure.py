@@ -42,7 +42,25 @@ NAME = {k: v[0] for k, v in TRACKS.items()}
 
 
 def run_module(workdir, tree, which, tag):
-    """Run one module of one code tree (<workdir>/<tree>) on the synthetic input; returns the output file."""
+    """
+    Run one module of one code tree (<workdir>/<tree>) on the synthetic input; returns the output file.
+
+    Args:
+        workdir: string
+            Work folder of setup_comparison.py.
+        tree: string
+            "code_old" or "code_new".
+        which: string
+            "radar", "tb" or "linkms".
+        tag: string
+            Name of the output folder, out_<tag>.
+
+    Returns:
+        outfile: string
+
+    Raises:
+        RuntimeError: the run failed or printed no OUTFILE= line.
+    """
     outdir = os.path.join(workdir, "synthetic", f"out_{tag}")
     os.makedirs(outdir, exist_ok=True)
     r = subprocess.run([sys.executable, os.path.join(HERE, "synthetic_run.py"), os.path.join(workdir, tree), which, outdir],
@@ -54,7 +72,17 @@ def run_module(workdir, tree, which, tag):
 
 
 def load_output(path):
-    """Per output track: its own time points and the fragment time points attached to it (origin = input track)."""
+    """
+    Per output track: its own time points and the fragment time points attached to it (origin = input track).
+
+    Args:
+        path: string
+            Output statistics file.
+
+    Returns:
+        tracks: list of dictionaries
+            origin (input track), own {step: origin}, att {step: [origins]}.
+    """
     d = xr.open_dataset(path, decode_times=False, mask_and_scale=False)
     bt, cn = d["base_time"].values, d["cloudnumber"].values
     mc, sc = d["merge_cloudnumber"].values, d["split_cloudnumber"].values
@@ -75,6 +103,12 @@ def load_output(path):
 
 
 def input_points():
+    """
+    All (input track, time step) points of the synthetic input.
+
+    Returns:
+        points: set of (int, int)
+    """
     pts = set()
     for tid, (_, s0, s1, _, _) in TRACKS.items():
         pts |= {(tid, s) for s in range(s0, s1 + 1)}
@@ -82,6 +116,17 @@ def input_points():
 
 
 def summarize(tracks):
+    """
+    What the output does with the input: the fragments folded into M, the standalone tracks and the points in no track.
+
+    Args:
+        tracks: list of dictionaries
+            Output tracks (load_output).
+
+    Returns:
+        summary: dictionary
+            attached_to_m {origin: points}, standalone (origins), lost (points), n_tracks.
+    """
     covered, attached_to_m, standalone = set(), {}, []
     for t in tracks:
         covered |= {(o, s) for s, o in t["own"].items()}
@@ -97,6 +142,15 @@ def summarize(tracks):
 
 
 def draw_lifelines(ax):
+    """
+    Draw the input tracks as horizontal bars (time on x), with their merge / split arrows and labels.
+
+    Args:
+        ax: matplotlib Axes
+
+    Returns:
+        None
+    """
     ids = list(TRACKS.keys())
     ypos = {tid: i for i, tid in enumerate(ids)}
     for tid, (nm, s0, s1, em, ss) in TRACKS.items():
@@ -134,10 +188,45 @@ ROW_OF_STANDALONE = {3: 2, 4: 3, 5: 4, 6: 5}
 
 def draw_output(ax, tracks, title, subtitle, show_labels=True, lost_color="red", removed_text=None, lost_text=None,
                 title_pad=40):
+    """
+    Draw the output of a code version: one row per output track (ROWS) with the time points it holds, and the lost points.
+
+    Args:
+        ax: matplotlib Axes
+        tracks: list of dictionaries
+            Output tracks (load_output).
+        title, subtitle: strings
+        show_labels: bool (default: True)
+            Row labels on the y axis.
+        lost_color: color (default: "red")
+            Color of the points in no track.
+        removed_text, lost_text: strings (default: None)
+            Notes on the removed tracks and the lost points.
+        title_pad: float (default: 40)
+
+    Returns:
+        None
+    """
     h = 0.72
     nrow = len(ROWS)
 
     def rect(step, row, color, frac=(0.0, 1.0), **kw):
+        """
+        Draw the cell of one time step in one row (a fraction of the row height).
+
+        Args:
+            step: int
+                Time step.
+            row: int
+                Row.
+            color: color
+            frac: tuple of 2 floats (default: (0.0, 1.0))
+                Bottom and top of the cell as fractions of the row height.
+            **kw: more Rectangle properties.
+
+        Returns:
+            None
+        """
         y0 = row + (1 - h) / 2 + frac[0] * h
         ax.add_patch(Rectangle((step * DT_H, y0), DT_H, (frac[1] - frac[0]) * h, linewidth=0, facecolor=color, **kw))
 
@@ -182,12 +271,34 @@ def draw_output(ax, tracks, title, subtitle, show_labels=True, lost_color="red",
 
 
 def sentence(summ):
+    """
+    Two lines of text that summarize an output.
+
+    Args:
+        summ: dictionary
+            Result of summarize.
+
+    Returns:
+        text: string
+    """
     att = summ["attached_to_m"]
     return (f"folded into M: {len(att)} fragment tracks ({sum(att.values())} points)  |  output tracks: {summ['n_tracks']}\n"
             f"standalone tracks: {len(summ['standalone'])}  |  time points in NO track: {len(summ['lost'])}")
 
 
 def figure1(prev, curr, outbase):
+    """
+    Figure 1: the input tracks on top, the output of the previous and of the current code below.
+
+    Args:
+        prev, curr: lists of dictionaries
+            Output tracks (load_output) of the previous and the current code.
+        outbase: string
+            Output file name without extension (.png and .svg are written).
+
+    Returns:
+        None
+    """
     fig = plt.figure(figsize=(17, 13.2), dpi=150, facecolor="w")
     gs = fig.add_gridspec(2, 2, height_ratios=[1.25, 2.1], hspace=0.42, wspace=0.05,
                           left=0.215, right=0.985, top=0.925, bottom=0.19)
@@ -219,7 +330,18 @@ def figure1(prev, curr, outbase):
 
 
 def figure1_pr(prev, curr, outbase):
-    """PR version of figure 1: the input tracks on top and ONE full-width panel with the output of the current code."""
+    """
+    PR version of figure 1: the input tracks on top and ONE full-width panel with the output of the current code.
+
+    Args:
+        prev, curr: lists of dictionaries
+            Output tracks (load_output) of the previous and the current code.
+        outbase: string
+            Output file name without extension (.png and .svg are written).
+
+    Returns:
+        None
+    """
     n_lost_before = len(summarize(prev)["lost"])
     fig = plt.figure(figsize=(17, 11.8), dpi=150, facecolor="w")
     gs = fig.add_gridspec(2, 1, height_ratios=[1.25, 2.0], hspace=0.40, left=0.215, right=0.985, top=0.915, bottom=0.19)
@@ -246,6 +368,18 @@ def figure1_pr(prev, curr, outbase):
 
 
 def figure2(prev, tb, link, outbase):
+    """
+    Figure 2: the output of the previous radar code, of the Tb merge/split logic and of link_mergesplit side by side.
+
+    Args:
+        prev, tb, link: lists of dictionaries
+            Output tracks (load_output).
+        outbase: string
+            Output file name without extension.
+
+    Returns:
+        None
+    """
     fig = plt.figure(figsize=(21, 8.2), dpi=150, facecolor="w")
     gs = fig.add_gridspec(1, 3, wspace=0.06, left=0.14, right=0.99, top=0.80, bottom=0.2)
     axes = [fig.add_subplot(gs[0, i], sharex=None) for i in range(3)]
@@ -277,6 +411,12 @@ def figure2(prev, tb, link, outbase):
 
 
 def main():
+    """
+    Command line: run the modules of both code trees on the synthetic input and draw the figures (--workdir, --outdir).
+
+    Returns:
+        None
+    """
     ap = argparse.ArgumentParser(description="Synthetic illustration of the previous vs current merge/split handling")
     ap.add_argument("--workdir", required=True, help="directory made by setup_comparison.py (holds code_old and code_new)")
     ap.add_argument("--outdir", required=True, help="where the figures are written")

@@ -79,12 +79,35 @@ def box_grid_step_vectors(lat, lon, ymin, ymax, xmin, xmax, shift_y=0, shift_x=0
     cols = (np.arange(x0, x1) - shift_x) % nx
 
     def _sub_latlon(r_idx, c_idx):
+        """
+        Latitude and longitude [degrees, float64] of the rows r_idx and columns c_idx of the grid (1-D axes are expanded).
+
+        Args:
+            r_idx: numpy array of int
+                Row indices.
+            c_idx: numpy array of int
+                Column indices.
+
+        Returns:
+            lat_b, lon_b: numpy arrays [len(r_idx), len(c_idx)] of float64
+        """
         if np.ndim(lat) == 1:
             lon_b, lat_b = np.meshgrid(np.asarray(lon)[c_idx].astype(np.float64), np.asarray(lat)[r_idx].astype(np.float64))
             return lat_b, lon_b
         return np.asarray(lat)[np.ix_(r_idx, c_idx)].astype(np.float64), np.asarray(lon)[np.ix_(r_idx, c_idx)].astype(np.float64)
 
     def _contiguous_runs(indices):
+        """
+        The runs of consecutive values of an index array (a box that wraps around the domain has two).
+
+        Args:
+            indices: numpy array of int
+                Row or column indices of the box, in order.
+
+        Returns:
+            runs: list of (start, end, first, last + 1)
+                Positions [start, end) in indices and the index range [first, last + 1) of each run.
+        """
         breaks = np.flatnonzero(np.diff(indices) != 1) + 1
         starts = np.concatenate(([0], breaks))
         ends = np.concatenate((breaks, [len(indices)]))

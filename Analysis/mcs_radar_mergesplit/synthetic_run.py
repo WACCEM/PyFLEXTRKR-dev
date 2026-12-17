@@ -43,6 +43,16 @@ MAXDUR = 150
 
 
 def build_sparse_file(stats_path):
+    """
+    Write the sparse track statistics file of the synthetic tracks (TRACKS) to stats_path.
+
+    Args:
+        stats_path: string
+            Statistics folder.
+
+    Returns:
+        None
+    """
     ntracks = len(TRACKS)
     rows, cols = [], []
     dur = np.zeros(ntracks, dtype=np.int32)
@@ -55,6 +65,16 @@ def build_sparse_file(stats_path):
     cols = np.array(cols, dtype=np.int64)
 
     def per_point(fn):
+        """
+        A value for every (track, time) entry of the sparse file.
+
+        Args:
+            fn: callable
+                fn(track number, time step) -> value.
+
+        Returns:
+            values: numpy array of float
+        """
         vals = np.zeros(len(rows))
         for i, (r, c) in enumerate(zip(rows, cols)):
             tid = r + 1
@@ -96,6 +116,16 @@ def build_sparse_file(stats_path):
 
 
 def common_config(stats_path):
+    """
+    The config of the synthetic run (period, time step, dimensions and file names).
+
+    Args:
+        stats_path: string
+            Statistics folder.
+
+    Returns:
+        config: dictionary
+    """
     return {
         "trackstats_sparse_filebase": "trackstats_sparse_",
         "stats_outpath": stats_path,
@@ -109,6 +139,12 @@ def common_config(stats_path):
 
 
 def main():
+    """
+    Command line: synthetic_run.py <code_tree> <radar|tb|linkms> <outdir>: build the synthetic statistics and run the module.
+
+    Returns:
+        None
+    """
     tree, which, outdir = sys.argv[1], sys.argv[2], sys.argv[3]
     sys.path.insert(0, tree)
     import pyflextrkr

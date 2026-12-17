@@ -592,6 +592,15 @@ def write_radar_featureid(
     featuresize_varname = config.get("featuresize_varname", "npix_feature")
 
     def _values(da):
+        """
+        The data of a DataArray (lazy or not), or the value itself.
+
+        Args:
+            da: xarray DataArray or array-like
+
+        Returns:
+            values: array-like
+        """
         return da.data if isinstance(da, xr.DataArray) else da
 
     # Define output variables

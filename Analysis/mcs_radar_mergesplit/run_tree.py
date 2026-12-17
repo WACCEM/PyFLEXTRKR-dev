@@ -12,6 +12,13 @@ import sys, os, runpy
 
 
 def main():
+    """
+    Run run_mcs_radar3d.py of the tree <tree_dir> (argv[1]) with the config argv[2], after checking that pyflextrkr and the Dask
+    workers import that tree.
+
+    Returns:
+        None
+    """
     tree, config = sys.argv[1], sys.argv[2]
     import pyflextrkr
     assert os.path.realpath(pyflextrkr.__file__).startswith(os.path.realpath(tree)), pyflextrkr.__file__

@@ -87,6 +87,17 @@ def fail_on_silent_exit(step, func):
     """
     @functools.wraps(func)
     def wrapped(config, **kwargs):
+        """
+        Run the step; a step that ends the run with sys.exit() or sys.exit(0) without making its outputs is a failed step (exit 1).
+
+        Args:
+            config: dictionary
+                Loaded config.
+            **kwargs: the keyword arguments of the step.
+
+        Returns:
+            The return value of the step.
+        """
         try:
             return func(config, **kwargs)
         except SystemExit as err:

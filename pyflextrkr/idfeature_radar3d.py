@@ -499,6 +499,16 @@ def idfeature_radar3d(
 
 
 def get_length(var):
+    """
+    Length of a variable, 1 for a scalar.
+
+    Args:
+        var: any
+            A sequence or a scalar.
+
+    Returns:
+        n: int
+    """
     try:
         return len(var)
     except TypeError:
@@ -507,8 +517,15 @@ def get_length(var):
 
 def pd_to_datetime(timestamp):
     """
-    Convert a time coordinate value to Epoch seconds (float), in a way that
-    is robust to non-standard (e.g. cftime) calendars.
+    Convert a time coordinate value to Epoch seconds (float), in a way that is robust to non-standard (e.g. cftime) calendars.
+
+    Args:
+        timestamp: xarray DataArray
+            One time value (with the .dt accessor).
+
+    Returns:
+        seconds: float
+            Epoch seconds.
     """
     import pandas as pd
     iTimestamp = pd.to_datetime(timestamp.dt.strftime("%Y-%m-%dT%H:%M:%S").item())

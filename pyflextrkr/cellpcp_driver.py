@@ -85,7 +85,16 @@ def settings(config):
 
 
 def output_folder(config):
-    """Name of the output row folder (string) of a config (dictionary)."""
+    """
+    Name of the output row folder of a config.
+
+    Args:
+        config: dictionary
+            Loaded config (stats_outpath, startdate, enddate and the cellpcp_* keys).
+
+    Returns:
+        folder: string
+    """
     return f"{config['stats_outpath']}{settings(config)['out_filebase']}{config['startdate']}_{config['enddate']}.rows"
 
 
@@ -189,6 +198,16 @@ def variable_attrs(S):
     }
 
     def attrs(name):
+        """
+        The attributes of an output variable (long_name, units, comments).
+
+        Args:
+            name: string
+                Variable name (rain_*).
+
+        Returns:
+            attrs: dictionary
+        """
         long_name, units = table.get(name, (f"Rain rate in the cell mask: {name[5:]} (pixels without rain included)", "mm/h"))
         return {"long_name": long_name, "units": units, "comments": where}
     return attrs

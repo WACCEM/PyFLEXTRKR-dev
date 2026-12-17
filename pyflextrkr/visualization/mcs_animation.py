@@ -84,12 +84,39 @@ DEPRECATED_NAMES = {'orientation': 'layout', 'input_framerate': 'playback_fps', 
 
 #-----------------------------------------------------------------------
 def apply_overrides(params, argv=None, description=None):
-    """Set parameters from the command line, --set NAME=VALUE (wrapper_common.apply_overrides); the old names in DEPRECATED_NAMES still work."""
+    """
+    Set parameters from the command line, --set NAME=VALUE (wrapper_common.apply_overrides); the old names in DEPRECATED_NAMES still
+    work.
+
+    Args:
+        params: dictionary
+            Parameters of the wrapper script.
+        argv: list of strings (default: None = sys.argv[1:])
+            Command-line arguments.
+        description: string (default: None)
+            Help text of the command.
+
+    Returns:
+        params: dictionary
+            The parameters with the overrides.
+    """
     return wrapper_common.apply_overrides(params, DEFAULTS, 'pyflextrkr.visualization.mcs_animation.DEFAULTS', argv, description, DEPRECATED_NAMES)
 
 #-----------------------------------------------------------------------
 def complete_parameters(params):
-    """The parameters of a wrapper with the defaults filled in, checked, and the names that depend on them."""
+    """
+    The parameters of a wrapper with the defaults filled in, checked, and the names that depend on them.
+
+    Args:
+        params: dictionary
+            Parameters of the wrapper script (old names in DEPRECATED_NAMES are renamed with a warning).
+
+    Returns:
+        params: dictionary
+
+    Raises:
+        ValueError: an unknown parameter or an invalid value.
+    """
     params = dict(params)
     for old_name, new_name in DEPRECATED_NAMES.items():
         if old_name in params:
@@ -129,7 +156,16 @@ def complete_parameters(params):
 
 #-----------------------------------------------------------------------
 def plot_options(p):
-    """The options of plot_mcs_tracks.py for these parameters (the long option names without the dashes; None: the default)."""
+    """
+    The options of plot_mcs_tracks.py for these parameters (the long option names without the dashes; None: the default).
+
+    Args:
+        p: dictionary
+            Completed parameters (complete_parameters).
+
+    Returns:
+        options: dictionary
+    """
     extent = [p['lon_min'], p['lon_max'], p['lat_min'], p['lat_max']]
     two_panels = p['panels'] == 2
     show_numbers = p['show_track_numbers']

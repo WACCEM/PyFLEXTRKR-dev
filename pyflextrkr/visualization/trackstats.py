@@ -22,6 +22,17 @@ from pyflextrkr.rowstats import load_trackstats
 def _select_tracks(dss, start_datetime, end_datetime):
     """
     Index of the tracks that were initiated within start/end datetime, and the time resolution [hour] of the file.
+
+    Args:
+        dss: xarray Dataset
+            Track statistics (base_time, time_resolution_hour attribute).
+        start_datetime, end_datetime: string or datetime
+            The period.
+
+    Returns:
+        track_idx: numpy array of int
+        time_res: float
+            Time resolution [hour].
     """
     stats_starttime = dss['base_time'].isel(times=0)
     # Convert input datetime to np.datetime64

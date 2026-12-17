@@ -44,11 +44,32 @@ STAGES = ["genesis", "mature", "decay"]
 
 
 def variant_names(windows):
+    """
+    Names of the classifier variants: "before" (the earlier staging) and one per smoothing window.
+
+    Args:
+        windows: list of float
+            mcs_lifecycle_smooth_hour values of the new classifier [hour].
+
+    Returns:
+        names: list of strings
+    """
     return ["before"] + [f"smooth {w:g} h" if w > 0 else "time-based, no smoothing" for w in windows]
 
 
 def make_classifier(name, windows):
-    """classify(conv, length, strat, dt, params, t) for a variant name."""
+    """
+    classify(conv, length, strat, dt, params, t) for a variant name.
+
+    Args:
+        name: string
+            A name of variant_names.
+        windows: list of float
+            mcs_lifecycle_smooth_hour values of the new classifier [hour].
+
+    Returns:
+        classify: callable
+    """
     if name == "before":
         return lambda conv, length, strat, dt, p, t: L.classify_lifecycle_v1(conv, length, strat, dt, p)
     window = 0.0 if name.startswith("time-based") else float(name.split()[1])
@@ -57,7 +78,21 @@ def make_classifier(name, windows):
 
 
 def evaluate_cell(args):
-    """All variants on one case x resolution x noise cell (same noisy realizations for every variant)."""
+    """
+    All variants on one case x resolution x noise cell (same noisy realizations for every variant).
+
+    Args:
+        args: tuple
+            (case, resolution, noise, nreal, seed, windows).
+
+    Returns:
+        rows: list of dictionaries
+            Pass rates of the variants.
+        cell: tuple
+            (case, resolution, noise).
+        errors: dictionary
+            Onset errors by variant.
+    """
     case, resolution, noise, nreal, seed, windows = args
     rows, errors = [], {}
     for name in variant_names(windows):
@@ -77,6 +112,20 @@ def evaluate_cell(args):
 
 
 def write_markdown(rows, windows, path):
+    """
+    Write the table of the pass rates (mean over the six cases) by noise level, resolution and variant as Markdown.
+
+    Args:
+        rows: list of dictionaries
+            Results of evaluate_cell.
+        windows: list of float
+            mcs_lifecycle_smooth_hour values of the new classifier [hour].
+        path: string
+            Output file.
+
+    Returns:
+        None
+    """
     names = variant_names(windows)
     noises = ["clean", "moderate", "severe"]
     lines = ["Pass rate (mean over the six cases; fraction of realizations with all onsets within max(1 h, 2 samples), "
@@ -95,6 +144,20 @@ def write_markdown(rows, windows, path):
 
 
 def plot_pass_rate(rows, windows, path):
+    """
+    Figure of the pass rates by resolution, one panel per noise level, one bar per variant.
+
+    Args:
+        rows: list of dictionaries
+            Results of evaluate_cell.
+        windows: list of float
+            mcs_lifecycle_smooth_hour values of the new classifier [hour].
+        path: string
+            Output file.
+
+    Returns:
+        None
+    """
     names = variant_names(windows)
     noises = ["clean", "moderate", "severe"]
     colors = ["#9e9e9e"] + list(plt.cm.Blues(np.linspace(0.3, 0.95, len(names) - 1)))
@@ -122,6 +185,22 @@ def plot_pass_rate(rows, windows, path):
 
 
 def plot_onset_error(cell_errors, windows, path, case="textbook"):
+    """
+    Figure of the onset errors of the first genesis / mature / decay sample of one case, before and with smoothing.
+
+    Args:
+        cell_errors: dictionary
+            Onset errors by (case, resolution, noise) and variant.
+        windows: list of float
+            mcs_lifecycle_smooth_hour values of the new classifier [hour].
+        path: string
+            Output file.
+        case: string (default: "textbook")
+            The case shown.
+
+    Returns:
+        None
+    """
     names = variant_names(windows)
     pick = ["before", "smooth 0.5 h"] if "smooth 0.5 h" in names else [names[0], names[-1]]
     noises = ["moderate", "severe"]
@@ -163,6 +242,13 @@ def plot_onset_error(cell_errors, windows, path, case="textbook"):
 
 
 def main():
+    """
+    Command line: the Monte-Carlo robustness of the lifecycle staging (--outdir, --nreal, --windows, --seed, --workers); writes the
+    Markdown table and the figures to --outdir.
+
+    Returns:
+        None
+    """
     ap = argparse.ArgumentParser(description="Monte-Carlo robustness of the MCS lifecycle staging")
     ap.add_argument("--outdir", required=True)
     ap.add_argument("--nreal", type=int, default=200, help="noisy realizations per case x resolution x noise")
