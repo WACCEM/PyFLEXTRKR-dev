@@ -96,9 +96,9 @@ python visualization/idl/make_idl_mcsidc_animation_mrms.py --set start_date=2025
 each a run of the wrapper above for that month; everything about the cluster is an option. Nothing is submitted unless `--submit`.
 
 ```
-python visualization/idl/make_idl_mcsidc_slurm_tasks.py /global/cfs/projectdirs/m2637/jli628/MCS_IDC_sourcedata/MCS_IDC_MRMS \
+python visualization/idl/make_idl_mcsidc_slurm_tasks.py $MCS_IDC_ROOT \
     --periods 2025-03 2025-09 --periods 2026-03 2026-09 --frames_root $SCRATCH/mcs_idc_mrms \
-    --mp4_dir /global/cfs/projectdirs/m2637/zfeng/MCS_IDC_animations --account m2637 --qos regular --constraint cpu \
+    --mp4_dir /path/to/MCS_IDC_animations --account <account> --qos regular --constraint cpu \
     --time 01:00:00 --workers 128 --output_dir slurm/idl_mcsidc_monthly
 sbatch --array=1-14 slurm/idl_mcsidc_monthly/slurm.submit_idl_mcsidc_monthly.sh        # --array=1-14%4: at most 4 months at a time
 ```

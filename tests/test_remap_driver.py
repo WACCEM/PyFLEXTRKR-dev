@@ -25,7 +25,7 @@ from pyflextrkr import remap_driver as R  # noqa: E402
 from pyflextrkr.ft_utilities import get_basetime_from_string, subset_files_timerange  # noqa: E402
 
 TEMPLATE = os.path.join(REPO, "config", "config_mcs_tbpf_e3sm_0p1deg_template.yml")
-HAVE_NCO = all(os.path.exists(os.path.join(R.DEFAULT_NCO_BIN, p)) or shutil.which(p) for p in ("ncremap", "ncks", "ncap2", "ncrcat", "ESMF_RegridWeightGen"))
+HAVE_NCO = all((R.DEFAULT_NCO_BIN and os.path.exists(os.path.join(R.DEFAULT_NCO_BIN, p))) or shutil.which(p) for p in ("ncremap", "ncks", "ncap2", "ncrcat", "ESMF_RegridWeightGen"))
 OLR = {"out": "OLR", "expr": "OLR", "scale_factor": 0.01}
 PCP = {"out": "PRECT", "expr": "PRECC+PRECL", "scale_factor": 1.0e-10}
 T = get_basetime_from_string

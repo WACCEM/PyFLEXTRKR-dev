@@ -73,7 +73,7 @@ stats_path_name: stats
 pixel_path_name: mcstracking
 
 # Land mask file (the 0.1 degree IMERG land-sea mask: the same grid as the E3SM files)
-landmask_filename: /pscratch/sd/f/feng045/DYAMOND/maps/IMERG_landmask_180W-180E_60S-60N.nc
+landmask_filename: /global/cfs/cdirs/m1867/zfeng/gpm/map_data/IMERG_landmask_180W-180E_60S-60N.nc
 landmask_varname: landseamask
 landmask_x_dimname: lon
 landmask_y_dimname: lat
@@ -85,11 +85,12 @@ landfrac_thresh: [0, 90]  # Define the range of fraction for land (depends on wh
 # All the variables must be in the same raw files (the ne120 run of E3SMv3 has FLUT in h1 and PRECT in h2: not possible with this step). The paths are examples.
 # The remapped files are the input of idfeature: their folder, names and time format are clouddata_path, clouddata_subdir_format, databasename and time_format above.
 remap:
-  input_path: /pscratch/sd/f/feng045/E3SM/raw/            # folder of the raw files
+  nco_bin: /global/common/software/e3sm/anaconda_envs/e3smu_1_13_0/pm-cpu/pixi_login/.pixi/envs/default/bin   # folder of ncremap, ncks, ESMF_RegridWeightGen (NERSC Perlmutter; null: PYFLEXTRKR_NCO_BIN, then PATH)
+  input_path: /path/to/raw/            # folder of the raw files (or the placeholder RAW_DIR, filled by --raw-dir)
   input_pattern: "*.eam.h1.%Y-%m-%d-*.nc"                 # shell wildcards; %Y %m %d: only the files near the period are opened (which hours a file has is read from its time coordinate)
   src_grid_file: /global/cfs/cdirs/e3sm/mapping/grids/ne120pg2_scrip_20221012.nc   # SCRIP file of the model grid (null: NCO infers the grid of lat-lon input; then set src_name)
-  dst_grid_file: /pscratch/sd/f/feng045/DYAMOND/maps/IMERG_landmask_180W-180E_60S-60N.nc   # the tracking grid: a file with 1-D lat and lon, or a SCRIP file
-  map_dir: /pscratch/sd/f/feng045/E3SM/maps/              # folder of the weights map_<source>_to_<destination>_<method>.nc: used if there, made if not
+  dst_grid_file: /global/cfs/cdirs/m1867/zfeng/gpm/map_data/IMERG_landmask_180W-180E_60S-60N.nc   # the tracking grid: a file with 1-D lat and lon, or a SCRIP file
+  map_dir: /path/to/maps/              # folder of the weights map_<source>_to_<destination>_<method>.nc: used if there, made if not
   default_method: conserve                                # conserve (fluxes: OLR, precipitation), bilinear, neareststod, nco_con: an algorithm of ncremap -a
   variables:                                              # out: name in the remapped files; expr: a raw variable or a sum of them; method: if not the default one
     - {out: FLUT, expr: FLUT, scale_factor: 0.01, add_offset: 0.0, mask_all_zero: True}    # W/m2; mask_all_zero: the first output of a run that starts from rest is missing

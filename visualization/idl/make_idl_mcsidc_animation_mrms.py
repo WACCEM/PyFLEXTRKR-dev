@@ -9,8 +9,9 @@ dark orange paths here (the defaults of the command are black).
 For the files of the OLD IDL FLEXTRKR (mcstrack_YYYYMMDD_HHMM.nc, robust_mcs_tracks_*.nc). The maps of PyFLEXTRKR outputs are made by
 visualization/examples/make_mcs_animation*.py. The files are on CFS (read-only), so the PNG files and the mp4 go to fig_root.
 
-Run it from any folder (the PNG frames are made on n_workers Dask workers: use a compute node):
-    python make_idl_mcsidc_animation_mrms.py
+Run it from any folder (the PNG frames are made on n_workers Dask workers: use a compute node), with MCS_IDC_ROOT set to the folder of the
+IDL FLEXTRKR run (the folder with 20250101_20251231/ and stats_linkpf/):
+    MCS_IDC_ROOT=/path/to/MCS_IDC_MRMS python make_idl_mcsidc_animation_mrms.py
 or with another period, more workers or one panel, without editing the file:
     python make_idl_mcsidc_animation_mrms.py --set start_date=2025-06-01T00 --set end_date=2025-06-03T23 --set n_workers=64
     python make_idl_mcsidc_animation_mrms.py --set plot_type=1panel
@@ -30,8 +31,9 @@ from idl_mcsidc_animation import main
 # The test period: 4 days of hourly files
 start_date = "2025-05-18T00"
 end_date = "2025-05-21T23"
-# The IDL FLEXTRKR files: the folder of the pixel-level files and the track statistics file (the robust MCS / IDC tracks of 2025)
-_root = "/global/cfs/projectdirs/m2637/jli628/MCS_IDC_sourcedata/MCS_IDC_MRMS"
+# The IDL FLEXTRKR files: the folder of the pixel-level files and the track statistics file (the robust MCS / IDC tracks of 2025).
+# The root folder of the IDL FLEXTRKR run comes from the environment variable MCS_IDC_ROOT (or --set pixel_path=... --set trackstats_file=...)
+_root = os.environ.get("MCS_IDC_ROOT", "/path/to/MCS_IDC_MRMS")
 pixel_path = f"{_root}/20250101_20251231"
 trackstats_file = f"{_root}/stats_linkpf/robust_mcs_tracks_20250101_20251231.nc"
 # Tb (a) above reflectivity (b); plot_type = "1panel" for the reflectivity only

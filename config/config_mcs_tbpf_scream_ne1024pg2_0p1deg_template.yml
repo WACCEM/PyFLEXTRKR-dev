@@ -90,6 +90,7 @@ landfrac_thresh: [0, 90]  # Define the range of fraction for land (depends on wh
 # clouddata_subdir_format, databasename and time_format above. Before --submit the generator checks that every hour of the campaign is in the raw files
 # once (by hand: python -m pyflextrkr.remap_driver check-input <config of a month>).
 remap:
+  nco_bin: /global/common/software/e3sm/anaconda_envs/e3smu_1_13_0/pm-cpu/pixi_login/.pixi/envs/default/bin   # folder of ncremap, ncks, ESMF_RegridWeightGen (NERSC Perlmutter; null: PYFLEXTRKR_NCO_BIN, then PATH)
   input_path: RAW_DIR/                                    # folder of the raw files (--raw-dir)
   input_pattern: "1hi.INSTANT.nhours_x1.%Y-%m-%d-*.nc"   # shell wildcards; %Y %m %d: only the files near the period are opened. Which hours a file has is read from
                                                           # its time coordinate (SCREAM files hold 00:00-23:00 or 01:00-24:00, depending on the restarts)

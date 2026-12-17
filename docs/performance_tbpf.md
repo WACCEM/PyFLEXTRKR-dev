@@ -299,7 +299,7 @@ and is not used because it changes the file that every reader of the old pipelin
 in the stats job on 4 nodes (the file of January was created at 16:52, then nothing for 2.8 h: two of the 256 workers each had a task that did not move, all four nodes were idle; the job was cancelled at 19:40), and again in the
 2-node debug job (January took 62 s, then February stalled; 19 minutes later the evidence below was collected). The E3SM campaign's step had run without a problem through its 12 months (9.8 min on 4 nodes); IMERG hung in 2 of 2 attempts.
 
-**Evidence** (the files are in `/pscratch/sd/f/feng045/tbpf_perf_results/imerg_stats_hang/`, `README.txt` lists them):
+**Evidence** (the log files of the hung and the fixed runs, kept with the author):
 
 1. The Python stack of the stuck worker (`faulthandler` run on it with `client.run`): its only pool thread waits in `SerializableLock.__enter__`, called by `CombinedLock.__enter__` in `NetCDF4ArrayWrapper._getitem`: a read of `mcstrack_20190205_060000.nc` waits for a netCDF lock of xarray.
 2. **Nobody holds that lock.** The worker has one pool thread, and it is the thread that waits. The lock is one of the two netCDF locks of the *main process*, as the worker received them with the lazily opened dataset (one locked, one free); the worker's own locks are free.

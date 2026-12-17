@@ -12,8 +12,8 @@ describes the files and the options.
 
 Usage (from any folder; use a compute node for -p 1):
     python plot_idl_mcsidc_tracks.py -s 2025-05-18T00 -e 2025-05-21T23 \
-        --pixel_path /global/cfs/projectdirs/m2637/jli628/MCS_IDC_sourcedata/MCS_IDC_MRMS/20250101_20251231 \
-        --trackstats_file /global/cfs/projectdirs/m2637/jli628/MCS_IDC_sourcedata/MCS_IDC_MRMS/stats_linkpf/robust_mcs_tracks_20250101_20251231.nc \
+        --pixel_path $MCS_IDC_ROOT/20250101_20251231 \
+        --trackstats_file $MCS_IDC_ROOT/stats_linkpf/robust_mcs_tracks_20250101_20251231.nc \
         --output $SCRATCH/mcs_idc_mrms/frames -p 1 --workers 32
 
 Required: -s -e (first and last time) --pixel_path --trackstats_file --output

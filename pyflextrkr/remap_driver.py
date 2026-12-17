@@ -36,8 +36,11 @@ The `remap` block of the config (docs/tbpf_mcs_workflow.md):
   weight_command_prefix   e.g. 'srun --overlap -N1 -n 64 -c 2 --cpu-bind=cores': ESMF in parallel (default none). Needed for very large grids: the serial
                    ESMF_RegridWeightGen ends with a segmentation fault for ne1024pg2 (25 million cells)
   weight_env_script       shell script that is sourced before the weights are made, e.g. the load script of E3SM-unified: its ncremap and ESMF are then used (the
-                   ones in nco_bin have no MPI)
-  nco_bin          folder of ncremap, ncks, ncap2 and ESMF_RegridWeightGen (default: the E3SM-unified folder on Perlmutter, then PATH)
+                   ones in nco_bin have no MPI). A non-zero exit status of the script stops the step (RuntimeError with the end of its output), so
+                   that the weights are not made with other programs than intended; a script whose last command may fail harmlessly (e.g. a
+                   `module load` that warns) should end with `true` or `return 0`
+  nco_bin          folder of ncremap, ncks, ncap2 and ESMF_RegridWeightGen (default: the environment variable PYFLEXTRKR_NCO_BIN if set,
+                   then PATH)
 
 Only the weights (a job of its own in a campaign, so that the jobs of the months do not all make them):
 
@@ -70,8 +73,10 @@ import cftime
 import numpy as np
 from netCDF4 import Dataset
 
-# Folder of the NCO and ESMF programs on Perlmutter (E3SM-unified); the key nco_bin replaces it, PATH is used if the folder does not exist
-DEFAULT_NCO_BIN = "/global/common/software/e3sm/anaconda_envs/e3smu_1_13_0/pm-cpu/pixi_login/.pixi/envs/default/bin"
+# Folder of the NCO and ESMF programs when the remap block has no nco_bin: the environment variable PYFLEXTRKR_NCO_BIN, or None (PATH is used).
+# A site sets it in the config (nco_bin) or in the environment, e.g. the E3SM-unified folder on NERSC Perlmutter.
+NCO_BIN_ENV = "PYFLEXTRKR_NCO_BIN"
+DEFAULT_NCO_BIN = os.environ.get(NCO_BIN_ENV) or None
 # Options of ESMF_RegridWeightGen: they replace the defaults of ncremap (--no_log --ignore_unmapped); the tracking grid is not the whole sphere
 DEFAULT_WEIGHT_OPTIONS = "--no_log --ignore_unmapped --dst_regional --netcdf4"
 # Types of the stored fields and their fill values; the integers use the symmetric range
@@ -138,7 +143,7 @@ def remap_settings(config):
         raise ValueError(f"remap: missing key(s) {', '.join(missing)}")
     s = {"src_grid_file": None, "default_method": "conserve", "output_hours": 1, "pack": "int32", "deflate": 1, "workers": "auto", "threads": 1,
          "tmp_dir": None, "time_name": "time", "weight_options": DEFAULT_WEIGHT_OPTIONS, "weight_command_prefix": "",
-         "weight_env_script": None, "nco_bin": DEFAULT_NCO_BIN}
+         "weight_env_script": None, "nco_bin": os.environ.get(NCO_BIN_ENV) or None}
     s.update({k: v for k, v in block.items() if v is not None})
     if s["pack"] not in PACK_TYPES:
         raise ValueError(f"remap: pack must be one of {', '.join(PACK_TYPES)}, not {s['pack']!r}")
@@ -176,6 +181,15 @@ def remap_settings(config):
 def map_path(settings, method):
     """
     Path of the weights file of a method: <map_dir>/map_<source>_to_<destination>_<method>.nc
+
+    Args:
+        settings: dictionary
+            Settings of the remap block (remap_settings).
+        method: string
+            Regridding method (e.g. "conserve", "bilinear").
+
+    Returns:
+        path: string
     """
     return os.path.join(settings["map_dir"], f"map_{settings['src_name']}_to_{settings['dst_name']}_{method}.nc")
 
@@ -238,11 +252,14 @@ def run_tool(settings, name, args, env=None, cwd=None, prefix=()):
         FileNotFoundError: the program is not there.
         RuntimeError: the program failed (with the end of its messages).
     """
-    program = os.path.join(settings["nco_bin"], name)
-    if not os.path.exists(program):
+    # The program in nco_bin if that folder is set and has it, otherwise the one on PATH
+    nco_bin = settings.get("nco_bin")
+    program = os.path.join(nco_bin, name) if nco_bin else None
+    if program is None or not os.path.exists(program):
         program = shutil.which(name)
     if not program:
-        raise FileNotFoundError(f"{name} is not in {settings['nco_bin']} and not on PATH: set nco_bin in the remap block")
+        where = f"in {nco_bin} or " if nco_bin else ""
+        raise FileNotFoundError(f"{name} is not {where}on PATH: set nco_bin in the remap block, or the environment variable {NCO_BIN_ENV}")
     full_env = {**os.environ, **THREAD_ENV, **(env or {})}
     full_env["PATH"] = os.path.dirname(program) + os.pathsep + full_env.get("PATH", "")
     proc = subprocess.run([*prefix, program, *map(str, args)], stdin=subprocess.DEVNULL, capture_output=True, text=True, env=full_env, cwd=cwd)
@@ -300,6 +317,17 @@ def memory_per_task_gb(settings, n_source, n_times):
 def pick_workers(settings, n_tasks, gb_per_task):
     """
     Number of processes: the key workers, or (auto) as many as the cores and 80 % of the memory allow, never more than the tasks.
+
+    Args:
+        settings: dictionary
+            Settings of the remap block (remap_settings).
+        n_tasks: int
+            Number of tasks.
+        gb_per_task: float
+            Memory of one task [GB].
+
+    Returns:
+        workers: int, at least 1
     """
     if settings["workers"] != "auto":
         return max(1, min(settings["workers"], n_tasks))
@@ -310,6 +338,13 @@ def pick_workers(settings, n_tasks, gb_per_task):
 def make_pool(workers):
     """
     Process pool whose processes are forks of a clean server process (cheap to start on a shared file system, no threads to inherit).
+
+    Args:
+        workers: int
+            Number of processes.
+
+    Returns:
+        pool: concurrent.futures.ProcessPoolExecutor
     """
     context = mp.get_context("forkserver")
     context.set_forkserver_preload(["pyflextrkr.remap_driver", "numpy", "netCDF4", "cftime"])
@@ -421,6 +456,15 @@ def write_scrip(path, lat, lon, title):
 def destination_scrip(settings, work_dir):
     """
     The SCRIP file of the destination grid: dst_grid_file if it is one, otherwise a file made from its axes in work_dir.
+
+    Args:
+        settings: dictionary
+            Settings of the remap block (remap_settings).
+        work_dir: string
+            Folder for the SCRIP file that is made.
+
+    Returns:
+        path: string
     """
     lat, lon, is_scrip = read_destination(settings["dst_grid_file"])
     if is_scrip:
@@ -535,7 +579,7 @@ def make_map(settings, method, sample_file, n_source):
             args += ["--mpi_pfx=" + settings["weight_command_prefix"]]
         if settings["weight_env_script"]:
             # The programs of the environment script (MPI builds). srun takes the CPU binding of the step it is started in: remove it, or all the MPI
-            # tasks share the cores of that step
+            # tasks share the cores of that step. A failing script (non-zero status) stops here rather than going on with the programs on PATH
             script = 'unset ${!SLURM_CPU_BIND@}; source "$0" > /dev/null || exit 1; export MPICH_GPU_SUPPORT_ENABLED=0; exec ncremap "$@"'
             proc = subprocess.run(["bash", "-c", script, settings["weight_env_script"], *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                   env={**os.environ, "TMPDIR": work_dir, "HDF5_USE_FILE_LOCKING": "FALSE"}, cwd=work_dir)
@@ -553,6 +597,15 @@ def make_map(settings, method, sample_file, n_source):
 def source_size(settings, sample_file):
     """
     Number of cells of the source grid: the size of the dimensions of the first variable after time.
+
+    Args:
+        settings: dictionary
+            Settings of the remap block (remap_settings).
+        sample_file: string
+            A raw input file.
+
+    Returns:
+        ncells: int
     """
     with Dataset(sample_file) as ds:
         var = ds[settings["variables"][0]["sources"][0]]
@@ -682,6 +735,15 @@ def expected_times(start_basetime, end_basetime, step_seconds, phase=0, noleap=F
 def format_times(times, limit=8):
     """
     Text of a list of times for a message: ranges are not merged, the first `limit` are shown.
+
+    Args:
+        times: list of float
+            Epoch seconds.
+        limit: int (default: 8)
+            Number of times shown.
+
+    Returns:
+        text: string
     """
     text = ", ".join(time.strftime("%Y-%m-%d %H:%M", time.gmtime(t)) for t in times[:limit])
     return text + (f", ... ({len(times)} in all)" if len(times) > limit else "")
@@ -1145,6 +1207,13 @@ def process_task(task, config, settings, tmp_dir):
 def report_path(config):
     """
     Path of the report of the step: <tracking_outpath>remap_report.json
+
+    Args:
+        config: dictionary
+            Loaded config (tracking_outpath).
+
+    Returns:
+        path: string
     """
     return os.path.join(config["tracking_outpath"], "remap_report.json")
 

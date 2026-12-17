@@ -6,9 +6,9 @@ month. Like visualization/examples/make_mcs_quicklook_slurm_tasks.py, which does
 cluster is an option (without --account, --qos, --constraint or --mail_user the script has no such line). Nothing is submitted unless --submit.
 
 Usage (the periods are first and last month, both included; --periods can be given more than once):
-    python make_idl_mcsidc_slurm_tasks.py /global/cfs/projectdirs/m2637/jli628/MCS_IDC_sourcedata/MCS_IDC_MRMS \
+    python make_idl_mcsidc_slurm_tasks.py $MCS_IDC_ROOT \
         --periods 2025-03 2025-09 --periods 2026-03 2026-09 --frames_root $SCRATCH/mcs_idc_mrms \
-        --mp4_dir /global/cfs/projectdirs/m2637/zfeng/MCS_IDC_animations --account m2637 --qos regular --constraint cpu \
+        --mp4_dir /path/to/MCS_IDC_animations --account <account> --qos regular --constraint cpu \
         --time 01:00:00 --workers 128 --output_dir slurm/idl_mcsidc_monthly
 This writes tasklist_idl_mcsidc_monthly.txt and slurm.submit_idl_mcsidc_monthly.sh (and the folder logs/) to --output_dir, prints the files
 found for each month, and prints the sbatch command.

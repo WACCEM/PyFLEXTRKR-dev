@@ -215,7 +215,7 @@ def test_the_scream_template_is_the_e3sm_template_with_the_remap_step_on():
     # the same thresholds and steps as the E3SM template: only the data keys and the remap step differ
     scream, e3sm = (yaml.safe_load(_read(p)) for p in (SCREAM_TEMPLATE, TEMPLATE))
     assert {k for k in set(scream) | set(e3sm) if scream.get(k) != e3sm.get(k)} == {
-        "databasename", "olr_varname", "pcp_varname", "clouddatasource", "clouddata_subdir_format", "landmask_filename", "run_remap", "remap"}
+        "databasename", "olr_varname", "pcp_varname", "clouddatasource", "clouddata_subdir_format", "run_remap", "remap"}
     assert scream["run_remap"] is True and scream["calendar"] == "noleap" and scream["pcp_convert_factor"] == 3.6e6
     # the remapped files are the input of idfeature: the output names of the remap block are the variable names of the tracking
     sys.path.insert(0, REPO)

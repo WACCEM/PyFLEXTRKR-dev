@@ -56,13 +56,15 @@ RUNSCRIPT_DIR = os.path.join(REPO, 'runscripts')
 SLURM_TRACK_TEMPLATE = os.path.join(CONFIG_DIR, 'slurm_tbpf_mcstracking_track.sh')
 SLURM_STATS_TEMPLATE = os.path.join(CONFIG_DIR, 'slurm_tbpf_mcstracking_stats_multinode.sh')
 DEFAULT_RUN_SCRIPT = 'run_mcs_tbpf_unified.py'
-DEFAULT_PYTHON_ENV = '/global/common/software/m1867/python/pyflex26.3'
+# The conda environment of the jobs: the environment that runs the generator (--python-env replaces it)
+DEFAULT_PYTHON_ENV = sys.prefix
 # The steps of the jobs: the core steps of a track job and of a stats job, and the optional steps that the config template decides
 CORE_TRACK_STEPS = ('idfeature', 'tracksingle', 'gettracks')
 CORE_STATS_STEPS = ('trackstats', 'identifymcs', 'matchpf', 'robustmcs', 'mapfeature', 'speed')
 OPTIONAL_TRACK_STEPS = ('preprocess', 'remap')
 OPTIONAL_STATS_STEPS = ('dense_netcdf', 'rainmap', 'trackpcp', 'remap_healpix', 'regrid_mask')
-# CPUs (hardware threads) of a Dask worker: one core with its hyperthread for a worker of one thread (a Perlmutter CPU node has 256 of them)
+# CPUs (hardware threads) of a Dask worker of a multi-node stats job (--cpus-per-worker replaces it): one core with its hyperthread for a worker
+# of one thread on a node with 2 hardware threads per core (a NERSC Perlmutter CPU node has 256 of them)
 CPUS_PER_WORKER = 2
 
 
@@ -488,7 +490,8 @@ def pin_code_lines(pin_code):
 
 def build_campaign(periods, config_template, output_dir, input_dir=None, root_path=None, run_script=DEFAULT_RUN_SCRIPT, chunk_size=None,
                    account='', qos='regular', python_env=DEFAULT_PYTHON_ENV, mail_user=None, track_time='01:00:00', stats_time='06:00:00',
-                   stats_nodes=1, workers_per_node=64, worker_memory='7GB', overrides=None, profile_dir=None, pin_code=False, raw_dir=None):
+                   stats_nodes=1, workers_per_node=64, worker_memory='7GB', overrides=None, profile_dir=None, pin_code=False, raw_dir=None,
+                   cpus_per_worker=CPUS_PER_WORKER):
     """
     Write the configs and the slurm scripts of a campaign and return its jobs.
 
@@ -509,7 +512,7 @@ def build_campaign(periods, config_template, output_dir, input_dir=None, root_pa
         account, qos: string (default: '', 'regular')
             Slurm account and QOS.
         python_env: string (default: DEFAULT_PYTHON_ENV)
-            Conda environment of the jobs.
+            Conda environment of the jobs (default: the environment of the python that runs the generator, sys.prefix).
         mail_user: string (default: None)
             E-mail address for the job mails; None: no mail lines.
         track_time, stats_time: string (default: '01:00:00', '06:00:00')
@@ -528,6 +531,8 @@ def build_campaign(periods, config_template, output_dir, input_dir=None, root_pa
             The jobs import the checkout of this generator (PYTHONPATH in every slurm script, see pin_code_lines).
         raw_dir: string (default: None)
             Replaces RAW_DIR of the template (the model output that the remap step reads); None: the template is left as it is.
+        cpus_per_worker: int (default: CPUS_PER_WORKER = 2)
+            CPUs (hardware threads, srun --cpus-per-task) of a Dask worker of a multi-node stats job.
 
     Returns:
         jobs: list of dictionaries
@@ -555,7 +560,30 @@ def build_campaign(periods, config_template, output_dir, input_dir=None, root_pa
     jobs = []
 
     def add_job(name, kind, config_text, needs=(), prelude='', wallclock=track_time, multinode=False, command=run_script_path):
-        """Write the config and the slurm script of a job and add it to jobs."""
+        """
+        Write the config and the slurm script of a job and add it to jobs.
+
+        Args:
+            name: string
+                Job name (also the names of its files).
+            kind: string
+                Job kind (remap, weights, track, stats).
+            config_text: string
+                The config of the job.
+            needs: sequence of strings (default: ())
+                Names of the jobs it waits for (afterok).
+            prelude: string (default: '')
+                Shell lines before the run (e.g. the links of a stats job).
+            wallclock: string (default: track_time)
+                Time limit.
+            multinode: bool (default: False)
+                Use the multi-node template.
+            command: string (default: run_script_path)
+                The run script.
+
+        Returns:
+            None
+        """
         config_path = os.path.join(output_dir, f"{config_base}_{name}.yml")
         # The step ledger of the job in a folder of its own
         if profile_dir:
@@ -565,7 +593,7 @@ def build_campaign(periods, config_template, output_dir, input_dir=None, root_pa
         tokens = {'ACCOUNT': account, 'QOS': qos, 'JOB_NAME': name, 'WALLCLOCK': wallclock, 'MAIL_LINES': mail_lines,
                   'PYTHON_ENV': python_env, 'ENV_LINES': env_lines, 'PRELUDE': prelude, 'RUN_SCRIPT': command, 'CONFIG': config_path,
                   'NODES': stats_nodes, 'WORKERS_PER_NODE': workers_per_node, 'WORKER_MEMORY': worker_memory,
-                  'CPUS_PER_WORKER': CPUS_PER_WORKER}
+                  'CPUS_PER_WORKER': cpus_per_worker}
         script_path = os.path.join(output_dir, f"slurm_{name}.sh")
         with open(script_path, 'w') as f:
             f.write(slurm_script(stats_template if multinode else track_template, tokens))
@@ -730,13 +758,16 @@ def main():
                         help='months per chunk, stitched inside a chunk (default: %(default)s: a year; 1: plain monthly jobs)')
     parser.add_argument('--account', required=True, help='Slurm account')
     parser.add_argument('--qos', default='regular', help='Slurm QOS (default: %(default)s)')
-    parser.add_argument('--python-env', default=DEFAULT_PYTHON_ENV, help='conda environment of the jobs (default: %(default)s)')
+    parser.add_argument('--python-env', default=DEFAULT_PYTHON_ENV, help='conda environment of the jobs (default: the environment that runs '
+                        'this script, %(default)s)')
     parser.add_argument('--mail-user', default=None, help='e-mail address for the job mails (default: none)')
     parser.add_argument('--track-time', default='01:00:00', help='wallclock of the track jobs, sbatch --time syntax (default: %(default)s)')
     parser.add_argument('--stats-time', default='06:00:00', help='wallclock of the stats jobs and of the plain job of one month (all steps), sbatch --time syntax (default: %(default)s)')
     parser.add_argument('--stats-nodes', type=int, default=1, help='nodes of a stats job; more than 1 uses the multi-node template (default: %(default)s)')
     parser.add_argument('--workers-per-node', type=int, default=64, help='Dask workers per node of a multi-node stats job (default: %(default)s)')
     parser.add_argument('--worker-memory', default='7GB', help='memory limit of a Dask worker (default: %(default)s)')
+    parser.add_argument('--cpus-per-worker', type=int, default=CPUS_PER_WORKER,
+                        help='CPUs (hardware threads) of a Dask worker of a multi-node stats job (default: %(default)s, one core with its hyperthread)')
     parser.add_argument('--rainmap', choices=['on', 'off'], default=None, help='the monthly rain maps: on or off (default: run_rainmap of the template)')
     parser.add_argument('--trackpcp', choices=['on', 'off'], default=None,
                         help='the precipitation accumulated along the tracks: on or off (default: run_trackpcp of the template)')
@@ -756,7 +787,7 @@ def main():
     jobs = build_campaign(month_range(args.start, args.end, args.seam_offset_minutes), args.config_template, args.output_dir, args.input_dir, args.root_path, args.run_script,
                           args.chunk_months, args.account, args.qos, args.python_env, args.mail_user, args.track_time, args.stats_time,
                           args.stats_nodes, args.workers_per_node, args.worker_memory, overrides, args.profile_dir, args.pin_code,
-                          raw_dir=args.raw_dir)
+                          raw_dir=args.raw_dir, cpus_per_worker=args.cpus_per_worker)
     print(f"{len(jobs)} jobs, files in {os.path.abspath(args.output_dir)}:")
     for job in jobs:
         print(f"  {job['name']:24s} {job['kind']:6s} " + (f"after {', '.join(job['needs'])}" if job['needs'] else 'at once'))
