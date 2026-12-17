@@ -137,6 +137,15 @@ class RowTables:
     """
 
     def __init__(self, tracks, entries, fragments, meta):
+        """
+        The tables and the metadata (see the class docstring).
+
+        Args:
+            tracks: dictionary {column name: numpy array [ntracks]}
+            entries: dictionary {column name: numpy array [nentries]}
+            fragments: dictionary {column name: numpy array [nfragments]}
+            meta: dictionary
+        """
         self.tracks = tracks
         self.entries = entries
         self.fragments = fragments
@@ -490,6 +499,12 @@ class RaggedArray:
         self.fill = fill
 
     def __len__(self):
+        """
+        Number of tracks.
+
+        Returns:
+            n: int
+        """
         return len(self.offsets) - 1
 
     @property
@@ -500,6 +515,19 @@ class RaggedArray:
         return np.diff(self.offsets)
 
     def __getitem__(self, key):
+        """
+        The values of one track, or one value of one track.
+
+        Args:
+            key: int or (int, int or slice)
+                Track index (negative counts from the end), or (track index, time index or slice).
+
+        Returns:
+            values: numpy array (the series of the track) or a value
+
+        Raises:
+            IndexError: track index out of range.
+        """
         if isinstance(key, (int, np.integer)):
             n = len(self)
             i = int(key) + n if key < 0 else int(key)
@@ -520,6 +548,13 @@ class RaggedArray:
     def _reduce(self, ufunc):
         """
         Per-track reduction with a ufunc (np.maximum, np.minimum, np.add); NaN for tracks without entries.
+
+        Args:
+            ufunc: numpy ufunc
+                The reduction.
+
+        Returns:
+            values: numpy array [ntracks(, ncol)] of float
         """
         # reduceat over the starts of the non-empty tracks only: the segments between them are exactly the tracks
         out = np.full((len(self),) + self.flat.shape[1:], np.nan)
@@ -584,6 +619,17 @@ class RowStats:
     """
 
     def __init__(self, folder, meta, tracks):
+        """
+        A row folder opened lazily (use RowStats.open).
+
+        Args:
+            folder: string
+                Path of the .rows folder.
+            meta: dictionary
+                Contents of meta.json.
+            tracks: dictionary {column name: numpy array [ntracks]}
+                The tracks table.
+        """
         self.folder = folder
         self.meta = meta
         self.tracks = tracks
@@ -642,6 +688,15 @@ class RowStats:
     def _column(self, table, name):
         """
         One column of a Parquet table as a numpy array (read from the file).
+
+        Args:
+            table: string
+                "entries", "tracks" or "fragments".
+            name: string
+                Column name.
+
+        Returns:
+            values: numpy array
         """
         return pq.read_table(os.path.join(self.folder, f"{table}.parquet"), columns=[name]).column(name).to_numpy()
 
@@ -662,6 +717,20 @@ class RowStats:
         return np.stack([table.column(n).to_numpy() for n in names], axis=1)
 
     def __getitem__(self, name):
+        """
+        A variable by name: a numpy array for a 1-D [tracks] variable ([tracks, ncol] for a 2-D track variable), a RaggedArray for a
+        [tracks, times] variable or a small [tracks, times, n] variable (its column is read once and kept).
+
+        Args:
+            name: string
+                Variable name.
+
+        Returns:
+            values: numpy array or RaggedArray
+
+        Raises:
+            KeyError: no such variable.
+        """
         if name in self.meta["vars_1d"]:
             return self.tracks[name]
         if name in self.meta.get("vars_tracks2d", {}):
@@ -992,6 +1061,19 @@ class TableBuilder:
         """
         Keep the attributes (JSON-ready), dtype and dimensions of a variable. The _FillValue attribute is stored with the dtype of the
         variable, as a netCDF file has it (an integer -9999 on a float32 variable is -9999.0 after the file has been written and read).
+
+        Args:
+            name: string
+                Variable name.
+            attrs: dictionary
+                Attributes of the variable (None: none).
+            dtype: numpy dtype (default: None)
+                Data type of the variable; None: not kept.
+            dims: list of strings (default: None)
+                Dense dimensions of the variable; None: not kept.
+
+        Returns:
+            None
         """
         kept = {k: _netcdf_attr(v) for k, v in (attrs or {}).items()}
         if dtype is not None and isinstance(kept.get("_FillValue"), (int, float)):
@@ -1376,6 +1458,37 @@ def dense_netcdf_name(path):
     """
     path = os.fspath(path).rstrip("/")
     return path[:-5] + ".nc" if path.endswith(".rows") else path if path.endswith(".nc") else path + ".nc"
+
+
+def write_dense_netcdf_of_run(config, filebases):
+    """
+    The optional last step of the runscripts with stats_format: rows (run_dense_netcdf: True): write the dense netCDF file of the first row
+    folder that exists among the candidates, so that the step does not fail when an earlier step that makes the preferred folder did not run.
+
+    Args:
+        config: dictionary
+            Loaded config (stats_outpath, startdate, enddate, optional dense_netcdf_block_tracks, default 4000).
+        filebases: list of strings
+            Statistics file basenames in order of preference (the folder of the last step that changes the statistics first), e.g.
+            [mcsfinal_filebase, mcstbstats_filebase, trackstats_filebase]; the folder of a basename is
+            f"{stats_outpath}{basename}{startdate}_{enddate}.rows". Empty or None entries are skipped.
+
+    Returns:
+        outfile: string or None
+            The dense netCDF file that was written; None (with a warning) if no candidate folder exists.
+    """
+    import logging
+    logger = logging.getLogger(__name__)
+    candidates = [f"{config['stats_outpath']}{base}{config['startdate']}_{config['enddate']}.rows" for base in filebases if base]
+    # Loop over the candidate folders in order of preference: the first one that exists is written
+    for folder in candidates:
+        if os.path.isdir(folder):
+            outfile = write_dense_netcdf(folder, block_tracks=int(config.get("dense_netcdf_block_tracks", 4000)), overwrite=True)
+            logger.info(f"Dense netCDF file of {os.path.basename(folder)}: {outfile}")
+            return outfile
+    logger.warning(f"run_dense_netcdf: no row folder to convert (looked for {', '.join(os.path.basename(c) for c in candidates)}); "
+                   f"run the steps that write them first")
+    return None
 
 
 def write_dense_netcdf(path, outfile=None, tracks=None, variables=None, block_tracks=None, overwrite=False):

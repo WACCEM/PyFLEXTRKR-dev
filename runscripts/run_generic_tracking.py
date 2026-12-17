@@ -87,10 +87,10 @@ if __name__ == '__main__':
 
     # Step 7 - Optional: write dense netCDF from row tables (stats_format: rows, run_dense_netcdf: True)
     if stats_format == "rows" and config.get("run_dense_netcdf", False):
-        from pyflextrkr.rowstats import write_dense_netcdf
-        filebase = finalstats_filebase if config['run_mergesplit'] else config['trackstats_filebase']
-        rows_path = f"{config['stats_outpath']}{filebase}{config['startdate']}_{config['enddate']}.rows"
-        write_dense_netcdf(rows_path, block_tracks=int(config.get("dense_netcdf_block_tracks", 4000)), overwrite=True)
+        from pyflextrkr.rowstats import write_dense_netcdf_of_run
+        # The linked statistics when the merge/split step is on, else (or if they are missing) the track statistics
+        preferred = [finalstats_filebase] if config['run_mergesplit'] else []
+        write_dense_netcdf_of_run(config, preferred + [config['trackstats_filebase']])
 
     # If Step 5 (link merge/split tracks) is not desired, it can be skipped (comment it out)
     # In that case, use the following for Step 6 (no need to provide trackstats_filebase argument)

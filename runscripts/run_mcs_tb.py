@@ -100,6 +100,7 @@ if __name__ == '__main__':
 
     # Step 8 - Optional: write dense netCDF from row tables (stats_format: rows, run_dense_netcdf: True)
     if stats_format == "rows" and config.get("run_dense_netcdf", False):
-        from pyflextrkr.rowstats import write_dense_netcdf
-        rows_path = f"{config['stats_outpath']}{config['mcsfinal_filebase']}{config['startdate']}_{config['enddate']}.rows"
-        write_dense_netcdf(rows_path, block_tracks=int(config.get("dense_netcdf_block_tracks", 4000)), overwrite=True)
+        from pyflextrkr.rowstats import write_dense_netcdf_of_run
+        # The statistics of the last step that ran: speed (final), else identifymcs (MCS tracks), else trackstats
+        preferred = [config['mcsfinal_filebase']] if config['run_speed'] else []
+        write_dense_netcdf_of_run(config, preferred + [mcstbstats_filebase, trackstats_filebase])

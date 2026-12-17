@@ -75,7 +75,6 @@ if __name__ == '__main__':
 
     # Step 6 - Optional: write dense netCDF from row tables (stats_format: rows, run_dense_netcdf: True)
     if stats_format == "rows" and config.get("run_dense_netcdf", False):
-        from pyflextrkr.rowstats import write_dense_netcdf
-        rows_path = f"{config['stats_outpath']}{config['trackstats_filebase']}{config['startdate']}_{config['enddate']}.rows"
-        write_dense_netcdf(rows_path, block_tracks=int(config.get("dense_netcdf_block_tracks", 4000)), overwrite=True)
+        from pyflextrkr.rowstats import write_dense_netcdf_of_run
+        write_dense_netcdf_of_run(config, [config['trackstats_filebase']])
 

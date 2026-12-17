@@ -317,6 +317,19 @@ def test_write_dense_netcdf_selection_and_the_nc_name_of_a_rows_only_file(tmp_pa
         write_dense_netcdf(str(tmp_path / "missing.rows"))
 
 
+def test_write_dense_netcdf_of_run_takes_the_first_folder_that_exists_and_warns_without_one(tmp_path, caplog):
+    """run_dense_netcdf of a runscript: the preferred folder (mcs_tracks_) is missing, the next one (tracks_) is written; none is a warning."""
+    from pyflextrkr.rowstats import write_dense_netcdf_of_run
+    path, rows = _rows_in_folder(tmp_path)                                   # r/mcs_tracks_a_b.rows
+    config = {"stats_outpath": str(tmp_path / "r") + "/", "startdate": "a", "enddate": "b"}
+    out = write_dense_netcdf_of_run(config, ["final_", None, "mcs_tracks_"])
+    assert out == rows[:-5] + ".nc"
+    _assert_same_dataset(_raw(out), _raw(path))
+    assert write_dense_netcdf_of_run(config, ["mcs_tracks_"]) == out          # a second run replaces the file
+    assert write_dense_netcdf_of_run(config, ["final_", "trackstats_"]) is None
+    assert "no row folder to convert" in caplog.text
+
+
 def test_convert_stats_to_dense_without_a_target_uses_the_old_name(tmp_path):
     convert = _convert_stats()
     path, rows = _rows_in_folder(tmp_path)
