@@ -8,6 +8,21 @@ import pandas as pd
 import logging
 from scipy.sparse import csr_matrix
 
+
+def utc_datetime(seconds):
+    """
+    The UTC datetime of Epoch seconds, also before 1970: datetime.fromtimestamp raises OSError for negative times on Windows (model runs
+    with early years), so the time is added to the epoch instead.
+
+    Args:
+        seconds: float
+            Epoch seconds (UTC), may be negative.
+
+    Returns:
+        time: datetime.datetime (timezone-aware, UTC)
+    """
+    return datetime.datetime(1970, 1, 1, tzinfo=utc) + datetime.timedelta(seconds=float(seconds))
+
 def setup_logging():
     """
     Set the logging message level
@@ -268,8 +283,8 @@ def list_input_subdirs(
     """
     # First and last day (UTC) to look up
     one_day = datetime.timedelta(days=1)
-    first_day = datetime.datetime.fromtimestamp(float(start_basetime), tz=utc).date() - pad_days * one_day
-    last_day = datetime.datetime.fromtimestamp(float(end_basetime), tz=utc).date() + pad_days * one_day
+    first_day = utc_datetime(start_basetime).date() - pad_days * one_day
+    last_day = utc_datetime(end_basetime).date() + pad_days * one_day
 
     # Folder name of each day; a pattern coarser than a day gives the same folder for many days
     folders = []
@@ -636,8 +651,8 @@ def elapsed_seconds(t_new, t_ref, calendar="standard"):
     new_b, ref_b = np.broadcast_arrays(new, ref)
     t_min = float(min(new_b[finite].min(), ref_b[finite].min()))
     t_max = float(max(new_b[finite].max(), ref_b[finite].max()))
-    first_year = datetime.datetime.fromtimestamp(t_min, tz=utc).year
-    last_year = datetime.datetime.fromtimestamp(t_max, tz=utc).year
+    first_year = utc_datetime(t_min).year
+    last_year = utc_datetime(t_max).year
     for year in range(first_year, last_year + 1):
         # A leap year: remove the part of its 29 February that lies between the two times
         if (year % 4 == 0 and year % 100 != 0) or year % 400 == 0:

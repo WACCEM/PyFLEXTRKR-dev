@@ -7,6 +7,7 @@ import importlib.util
 import os
 import sys
 
+import dask
 import numpy as np
 import pytest
 import xarray as xr
@@ -140,14 +141,15 @@ def test_a_file_with_another_grid_or_with_two_times_is_refused(run):
     with xr.open_dataset(files[1]) as ds:
         ds = ds.load()
     ds.assign_coords(lat=ds["lat"] + 1).to_netcdf(files[1])
-    with pytest.raises(ValueError, match="another grid"):
+    # the synchronous scheduler: with threads, the other files can still be open (read by other tasks) when the error arrives here
+    with pytest.raises(ValueError, match="another grid"), dask.config.set(scheduler="synchronous"):
         R.compute_monthly_rainmap(config, 2009, 2)
     # the third file holds two times
     with xr.open_dataset(files[2]) as ds:
         ds = ds.load()
     xr.concat([ds, ds], dim="time").to_netcdf(files[2])
     ds.to_netcdf(files[1])                                                            # the second file is the original again
-    with pytest.raises(ValueError, match="holds 2 times"):
+    with pytest.raises(ValueError, match="holds 2 times"), dask.config.set(scheduler="synchronous"):
         R.compute_monthly_rainmap(config, 2009, 2)
 
 

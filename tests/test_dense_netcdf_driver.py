@@ -38,9 +38,9 @@ def _unified():
 def test_the_dense_file_is_the_dense_file_the_rows_were_made_from_and_it_has_the_name_of_the_old_step(tmp_path):
     path, rows = _rows_in_folder(tmp_path)
     config = _config(tmp_path)
-    assert driver.expected_output(config) == rows[:-5] + ".nc"
+    assert os.path.normpath(driver.expected_output(config)) == os.path.normpath(rows[:-5] + ".nc")
     out = driver.dense_netcdf_driver(config)
-    assert out == rows[:-5] + ".nc"
+    assert os.path.normpath(out) == os.path.normpath(rows[:-5] + ".nc")
     # every variable, dtype, fill value and attribute of the original dense file; the unlimited tracks dimension and zlib of the old step
     _assert_same_dataset(_raw(out), _raw(path))
     with netCDF4.Dataset(out) as nc:
@@ -144,7 +144,7 @@ def test_the_check_of_the_step_asks_for_the_tracks_the_times_the_variables_and_a
     assert not ok and "older than the row tables" in message
     assert so.check_step_outputs("dense_netcdf", config, strict=False)[0]
     # a file with other sizes than the row folder (another run) is refused
-    other = xr.open_dataset(driver.expected_output(config), mask_and_scale=False, decode_times=False).isel(tracks=slice(0, 3)).load()
+    other = xr.load_dataset(driver.expected_output(config), mask_and_scale=False, decode_times=False).isel(tracks=slice(0, 3))
     os.remove(driver.expected_output(config))
     other.to_netcdf(driver.expected_output(config), unlimited_dims="tracks")
     ok, message = so.check_step_outputs("dense_netcdf", config, strict=False)

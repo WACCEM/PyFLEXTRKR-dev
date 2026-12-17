@@ -20,6 +20,9 @@ import generate_tbpf_mcstracking_scripts as G  # noqa: E402
 
 from pyflextrkr.ft_utilities import load_config  # noqa: E402
 
+# The generator writes bash Slurm scripts for Linux clusters (POSIX paths and shell quoting, a fake sbatch in the tests): not on Windows
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the campaign generator writes bash Slurm scripts for Linux clusters")
+
 TEMPLATE = os.path.join(REPO, "config", "config_mcs_tbpf_e3sm_0p1deg_template.yml")
 IMERG_TEMPLATE = os.path.join(REPO, "config", "config_mcs_tbpf_imergv7_global_template.yml")
 SCREAM_TEMPLATE = os.path.join(REPO, "config", "config_mcs_tbpf_scream_ne1024pg2_0p1deg_template.yml")

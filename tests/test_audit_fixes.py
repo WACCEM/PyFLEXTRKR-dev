@@ -244,7 +244,12 @@ def test_step_outputs_dense_netcdf_available_for_radar_feature(tmp_path):
 
 def test_link_period_folders_refuses_self_overwrite(tmp_path):
     """link_folders refuses when out_dir resolves to one of the source directories."""
-    from runscripts.link_period_folders import link_folders
+    import importlib.util
+    script = Path(__file__).resolve().parents[1] / "runscripts" / "link_period_folders.py"
+    spec = importlib.util.spec_from_file_location("link_period_folders", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    link_folders = module.link_folders
 
     src = tmp_path / "src"
     src.mkdir()

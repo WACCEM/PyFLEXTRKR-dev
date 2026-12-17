@@ -78,7 +78,7 @@ class TestSubsetFilesTimerange:
             "MRMS_HRRR_20250501_235500.nc", "MRMS_HRRR_20250502_000000.nc", "MRMS_HRRR_20250502_060000.nc",
         ]
         # the files are in their day folders
-        assert daily[0][0] == os.path.join(daily_dir, "20250501", "MRMS_HRRR_20250501_235500.nc")
+        assert os.path.normpath(daily[0][0]) == os.path.normpath(os.path.join(daily_dir, "20250501", "MRMS_HRRR_20250501_235500.nc"))
         np.testing.assert_array_equal(daily[1], flat[1])
         assert daily[2] == flat[2] and daily[3] == flat[3]
 

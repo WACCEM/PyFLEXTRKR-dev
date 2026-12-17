@@ -7,6 +7,7 @@ import multiprocessing
 import os
 
 import numpy as np
+import pytest
 import xarray as xr
 
 from pyflextrkr.ft_utilities import load_grid_area, save_grid_area
@@ -26,6 +27,7 @@ def _write_many(path, n):
         save_grid_area(area, lat, lon, path)
 
 
+@pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="needs the fork start method (not on Windows)")
 def test_concurrent_writers_never_expose_a_partial_file(tmp_path):
     path = str(tmp_path / "stats" / "grid_area_from_latlon.nc")
     area, lat, lon = _grid()
