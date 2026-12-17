@@ -33,6 +33,7 @@ import glob
 import logging
 import os
 import re
+import threading
 import time
 
 import dask
@@ -43,6 +44,12 @@ import xarray as xr
 from pyflextrkr.trackpcp_driver import months_of_period
 
 PCP_VARNAME = "precipitation"
+
+# One pixel file at a time per process: the netCDF-C and HDF5 libraries of the netCDF4 wheels are not thread-safe, and the threaded scheduler
+# crashed (segmentation fault, or "NetCDF: HDF error") when the opening, reading and closing of several files by xarray interleaved in threads
+# (Python 3.11, xarray 2026.9, netCDF4 1.7.5). xarray serializes each HDF5 call anyway, so this costs no speed; Dask workers in other
+# processes have locks of their own.
+_PIXEL_FILE_LOCK = threading.Lock()
 # Units of the precipitation rate per hour that the pixel-level files may have (PyFLEXTRKR writes "mm/h")
 RATE_PER_HOUR_UNITS = {"mm/h", "mm/hr", "mm/hour", "mm h-1", "mm hr-1", "mm h^-1", "mm h**-1", "mm hour-1", "mm/h-1"}
 # Relative tolerance between datatimeresolution and the time step of the pixel-level files of a month
@@ -212,7 +219,7 @@ def read_pixel_file(path, pcp_varname=PCP_VARNAME, lat=None, lon=None):
 
     Args:
         path: string
-            Pixel-level file (one time step).
+            Pixel-level file (one time step). It is read under _PIXEL_FILE_LOCK (one file at a time in this process).
         pcp_varname: string (default: PCP_VARNAME)
             Name of the precipitation variable.
         lat, lon: 1D arrays or None (default: None)
@@ -226,7 +233,8 @@ def read_pixel_file(path, pcp_varname=PCP_VARNAME, lat=None, lon=None):
         precip: array [1, lat, lon]
             Precipitation as decoded by xarray (NaN where there is no data).
     """
-    with xr.open_dataset(path) as ds:
+    # The whole open-read-close of the file holds the lock of the process (see _PIXEL_FILE_LOCK)
+    with _PIXEL_FILE_LOCK, xr.open_dataset(path) as ds:
         # The maps are sums over files: every file must hold one time and the grid of the others
         if ds.sizes["time"] != 1:
             raise ValueError(f"{path} holds {ds.sizes['time']} times, the rain maps need pixel-level files of one time step")
