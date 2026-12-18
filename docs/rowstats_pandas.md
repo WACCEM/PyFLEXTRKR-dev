@@ -1,7 +1,7 @@
 # From Xarray to Pandas: analysing the row statistics
 
 The Tb+PF workflow writes its track statistics as **row tables** (`stats_format: rows`, [rowstats.md](rowstats.md)) and, for the final file, also as the dense netCDF file
-(`mcs_tracks_final_<dates>.nc`, [tbpf_mcs_workflow.md](tbpf_mcs_workflow.md)). If you know the dense file through Xarray (`ds.ccs_area.mean("times")`, `ds.sel(tracks=234)`), this page
+(`mcs_tracks_final_<dates>.nc`). If you know the dense file through Xarray (`ds.ccs_area.mean("times")`, `ds.sel(tracks=234)`), this page
 is the translation to Pandas on the row tables, which is what you want for a year of tracks: the IMERG 2019 year is **26.4 GB as dense arrays and 0.30 GB as row tables**, loads in 0.5 s instead of
 seconds per variable, and stays one line for the questions that are not a reduction along time.
 
@@ -148,7 +148,7 @@ All of these are evaluated on a synthetic file and compared in `tests/test_rowst
 | per-track variables on the entries | (broadcast) | `entries.join(tracks, on="track")` |
 | rows to a dense array | (it is one) | `entries.set_index(["track", "k"])["ccs_area"].to_xarray()` |
 | rows to a dense `Dataset` of some tracks | | `load_trackstats(rows, tracks=ids, variables=["ccs_area"])` |
-| rows to the dense netCDF file | | `write_dense_netcdf(rows)` ([tbpf_mcs_workflow.md](tbpf_mcs_workflow.md)) |
+| rows to the dense netCDF file | | `write_dense_netcdf(rows)` ([rowstats.md](rowstats.md#dense-netcdf-from-row-tables)) |
 | a dense variable to rows | `ds.ccs_area.to_dataframe().dropna()` | |
 
 ## Recipes
@@ -262,7 +262,7 @@ ds_some = load_trackstats(rows, tracks=[1, 2, 3], variables=["ccs_area"], fragme
 
 ### Join with the precipitation accumulated along the tracks
 
-The tables of the `trackpcp` step ([tbpf_mcs_workflow.md](tbpf_mcs_workflow.md)) number the MCSs from 1 (`track_number`), the row tables from 0: `track = track_number - 1`.
+The tables of the `trackpcp` step (track-matched precipitation) number the MCSs from 1 (`track_number`), the row tables from 0: `track = track_number - 1`.
 
 ```py
 # the per-MCS metrics of the accumulation (one row per robust MCS) next to the per-track variables of the final statistics

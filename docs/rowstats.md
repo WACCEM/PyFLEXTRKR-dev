@@ -216,8 +216,8 @@ python runscripts/convert_stats.py to-rows  mcs_tracks_robust_X.nc   mcs_tracks_
 ## Dense netCDF from row tables
 
 Everything that was written for the old dense files keeps working through `load_trackstats` (above). If you prefer the dense netCDF file itself, for
-a tool outside Python or to hand a file to someone, write it after the tracking is done (the Tb+PF run script does this for the final statistics: step `dense_netcdf`, on by default,
-[tbpf_mcs_workflow.md](tbpf_mcs_workflow.md#reading-the-outputs)): the file has the layout, names, dtypes, fill
+a tool outside Python or to hand a file to someone, write it after the tracking is done (the Tb+PF run script does this for the final statistics: step `dense_netcdf`, on by default):
+the file has the layout, names, dtypes, fill
 values, attributes, unlimited tracks dimension and zlib compression of the file the dense step wrote, and the name that step gave it (the row
 folder name with `.rows` replaced by `.nc`, next to it).
 
