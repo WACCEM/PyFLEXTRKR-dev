@@ -135,7 +135,15 @@ def idclouds_tbpf(
         # Read in data
         # decode_timedelta=False suppresses FutureWarning for variables whose
         # units attribute looks timedelta-like (e.g. 'base_time' with units='seconds')
-        rawdata = xr.open_dataset(input_data, decode_timedelta=False)
+        # The file is read and closed at once: a file that is left open is closed later by Python's garbage collection, which can leave a netCDF
+        # lock of xarray locked while this worker writes a file (the task then waits for ever)
+        with xr.open_dataset(input_data, decode_timedelta=False) as ds_file:
+            if "radar3d" not in feature_type:
+                # Only the variables used below (SL3D reads more of them, whose names are in its own settings)
+                ir_varname = olr_varname if olr2tb is True else tb_varname
+                keep_vars = (ir_varname, pcp_varname, time_coordname, y_coordname, x_coordname)
+                ds_file = ds_file[[var for var in keep_vars if var in ds_file.variables]]
+            rawdata = ds_file.load()
 
         # Get dimension names from the file
         dims_file = []
@@ -237,7 +245,6 @@ def idclouds_tbpf(
     else:
         # Read Tb from data
         original_ir = rawdata[tb_varname].values
-    # rawdata.close()
 
     # Loop over each time
     ntimes = get_length(time_decode)
