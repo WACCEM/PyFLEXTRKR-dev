@@ -12,6 +12,29 @@ from pyflextrkr.ftfunctions import sort_renumber, get_cloud_boundary, circular_m
 from pyflextrkr.ft_utilities import subset_ds_geolimit, get_pixel_area, remove_features_below_local_min
 from pyflextrkr.feature_shape import box_grid_step_vectors, feature_shape_km
 
+def cloud_box_map(field, ypix, xpix, box_y, box_x, box_shape):
+    """
+    The values of a field at the pixels of one cloud, in the box around the cloud.
+
+    Args:
+        field: np.array [y, x]
+            Field of the full domain.
+        ypix, xpix: int arrays [npixels]
+            Pixels of the cloud in the full domain.
+        box_y, box_x: int arrays [npixels]
+            The same pixels in the box (the positions are rolled for a cloud across a periodic boundary).
+        box_shape: tuple of int
+            Size of the box (y, x).
+
+    Returns:
+        box: np.array of float [box_y, box_x]
+            Values at the cloud pixels, NaN elsewhere.
+    """
+    box = np.full(box_shape, np.nan, dtype=float)
+    box[box_y, box_x] = field[ypix, xpix]
+    return box
+
+
 def matchtbpf_singlefile(
     cloudid_filename,
     ir_cloudnumber,
@@ -53,6 +76,10 @@ def matchtbpf_singlefile(
     max_feature_frac_y = config.get("max_feature_frac_y", 0.95)
     nmaxpf = config["nmaxpf"]
     mcs_core_min_area = config.get("mcs_core_min_area", 0)
+    # Minimum area [km^2] of a PF to calculate its statistics (default: the area of the PF that link clouds), and the rain rate [mm/h]
+    # that the pixels of a convective core must exceed (default None: the radar alone defines the cores)
+    pf_min_area = config.get("pf_min_area", pf_link_area_thresh)
+    core_rainrate_thresh = config.get("core_rainrate_thresh", None)
     # ZF: nmaxcore cannot be different from nmaxpf without changing matchtbpf_driver.py
     # For now, make them the same
     nmaxcore = nmaxpf
@@ -213,21 +240,6 @@ def matchtbpf_singlefile(
                 ittsplitcloudnumber = ir_splitcloudnumber[imatchcloud]
                 basetime[imatchcloud] = cloudid_basetime
 
-                #########################################################################
-                # Intialize matrices for only MCS data
-                rainrate_map = np.full((ydim, xdim), np.nan, dtype=float)
-                reflectivity_map = np.full((ydim, xdim), np.nan, dtype=float)
-                sl3d_map = np.full((ydim, xdim), np.nan, dtype=float)
-                echotop10_map = np.full((ydim, xdim), np.nan, dtype=float)
-                echotop20_map = np.full((ydim, xdim), np.nan, dtype=float)
-                echotop30_map = np.full((ydim, xdim), np.nan, dtype=float)
-                echotop40_map = np.full((ydim, xdim), np.nan, dtype=float)
-                echotop45_map = np.full((ydim, xdim), np.nan, dtype=float)
-                echotop50_map = np.full((ydim, xdim), np.nan, dtype=float)
-                logger.debug(
-                    ("rainrate_map allocation size: ", rainrate_map.shape)
-                )
-
                 ############################################################################
                 # Find matching cloud number
                 icloudlocationy, icloudlocationx = np.array(
@@ -245,37 +257,6 @@ def matchtbpf_singlefile(
                                                                       ittmergecloudnumber,
                                                                       ittsplitcloudnumber,
                                                                       logger)
-
-                    ########################################################################
-                    # Fill matrices with MCS data
-                    logger.debug("Fill map with data")
-                    rainrate_map[icloudlocationy, icloudlocationx] = np.copy(
-                        rawrainratemap[icloudlocationy, icloudlocationx]
-                    )
-                    reflectivity_map[icloudlocationy, icloudlocationx] = np.copy(
-                        reflectivity[icloudlocationy, icloudlocationx]
-                    )
-                    sl3d_map[icloudlocationy, icloudlocationx] = np.copy(
-                        sl3d[icloudlocationy, icloudlocationx]
-                    )
-                    echotop10_map[icloudlocationy, icloudlocationx] = np.copy(
-                        echotop10[icloudlocationy, icloudlocationx]
-                    )
-                    echotop20_map[icloudlocationy, icloudlocationx] = np.copy(
-                        echotop20[icloudlocationy, icloudlocationx]
-                    )
-                    echotop30_map[icloudlocationy, icloudlocationx] = np.copy(
-                        echotop30[icloudlocationy, icloudlocationx]
-                    )
-                    echotop40_map[icloudlocationy, icloudlocationx] = np.copy(
-                        echotop40[icloudlocationy, icloudlocationx]
-                    )
-                    echotop45_map[icloudlocationy, icloudlocationx] = np.copy(
-                        echotop45[icloudlocationy, icloudlocationx]
-                    )
-                    echotop50_map[icloudlocationy, icloudlocationx] = np.copy(
-                        echotop50[icloudlocationy, icloudlocationx]
-                    )
 
                     ########################################################################
                     ## Isolate small region of cloud data around mcs at this time
@@ -310,49 +291,25 @@ def matchtbpf_singlefile(
                         rolled_x = (icloudlocationx + shift_x_right) % xdim
                         rolled_y = (icloudlocationy + shift_y_top)   % ydim
                         r_maxx, r_maxy, r_minx, r_miny = get_cloud_boundary(rolled_x, rolled_y, xdim, ydim)
-                        _rr_rolled   = np.roll(rainrate_map,    (shift_y_top, shift_x_right), axis=(0, 1))
-                        _ref_rolled  = np.roll(reflectivity_map,(shift_y_top, shift_x_right), axis=(0, 1))
-                        _sl3d_rolled = np.roll(sl3d_map,        (shift_y_top, shift_x_right), axis=(0, 1))
-                        _e10_rolled  = np.roll(echotop10_map,   (shift_y_top, shift_x_right), axis=(0, 1))
-                        _e20_rolled  = np.roll(echotop20_map,   (shift_y_top, shift_x_right), axis=(0, 1))
-                        _e30_rolled  = np.roll(echotop30_map,   (shift_y_top, shift_x_right), axis=(0, 1))
-                        _e40_rolled  = np.roll(echotop40_map,   (shift_y_top, shift_x_right), axis=(0, 1))
-                        _e45_rolled  = np.roll(echotop45_map,   (shift_y_top, shift_x_right), axis=(0, 1))
-                        _e50_rolled  = np.roll(echotop50_map,   (shift_y_top, shift_x_right), axis=(0, 1))
-                        sub_rainrate     = _rr_rolled  [r_miny:r_maxy, r_minx:r_maxx]
-                        sub_reflectivity = _ref_rolled [r_miny:r_maxy, r_minx:r_maxx]
-                        sub_sl3d         = _sl3d_rolled[r_miny:r_maxy, r_minx:r_maxx]
-                        sub_echotop10    = _e10_rolled [r_miny:r_maxy, r_minx:r_maxx]
-                        sub_echotop20    = _e20_rolled [r_miny:r_maxy, r_minx:r_maxx]
-                        sub_echotop30    = _e30_rolled [r_miny:r_maxy, r_minx:r_maxx]
-                        sub_echotop40    = _e40_rolled [r_miny:r_maxy, r_minx:r_maxx]
-                        sub_echotop45    = _e45_rolled [r_miny:r_maxy, r_minx:r_maxx]
-                        sub_echotop50    = _e50_rolled [r_miny:r_maxy, r_minx:r_maxx]
                         # Update bounding box to compact rolled box; keep roll_flag and shifts consistent
                         minx, miny = r_minx, r_miny
                         maxx, maxy = r_maxx, r_maxy
-                        sub_rainrate_map     = sub_rainrate
-                        sub_reflectivity_map = sub_reflectivity
-                        sub_sl3d_map         = sub_sl3d
-                        sub_echotop10_map    = sub_echotop10
-                        sub_echotop20_map    = sub_echotop20
-                        sub_echotop30_map    = sub_echotop30
-                        sub_echotop40_map    = sub_echotop40
-                        sub_echotop45_map    = sub_echotop45
-                        sub_echotop50_map    = sub_echotop50
+                        box_y, box_x = rolled_y - miny, rolled_x - minx
                         roll_flag = True
                     else:
-                        sub_rainrate_map     = np.copy(rainrate_map[miny:maxy, minx:maxx])
-                        sub_reflectivity_map = np.copy(reflectivity_map[miny:maxy, minx:maxx])
-                        sub_sl3d_map         = np.copy(sl3d_map[miny:maxy, minx:maxx])
-                        sub_echotop10_map    = np.copy(echotop10_map[miny:maxy, minx:maxx])
-                        sub_echotop20_map    = np.copy(echotop20_map[miny:maxy, minx:maxx])
-                        sub_echotop30_map    = np.copy(echotop30_map[miny:maxy, minx:maxx])
-                        sub_echotop40_map    = np.copy(echotop40_map[miny:maxy, minx:maxx])
-                        sub_echotop45_map    = np.copy(echotop45_map[miny:maxy, minx:maxx])
-                        sub_echotop50_map    = np.copy(echotop50_map[miny:maxy, minx:maxx])
+                        box_y, box_x = icloudlocationy - miny, icloudlocationx - minx
                         shift_x_right = 0
                         shift_y_top = 0
+
+                    # The fields of this cloud (with its merging and splitting clouds) in its box, NaN outside of the cloud
+                    box_shape = (maxy - miny, maxx - minx)
+                    (
+                        sub_rainrate_map, sub_reflectivity_map, sub_sl3d_map, sub_echotop10_map, sub_echotop20_map,
+                        sub_echotop30_map, sub_echotop40_map, sub_echotop45_map, sub_echotop50_map,
+                    ) = (
+                        cloud_box_map(field, icloudlocationy, icloudlocationx, box_y, box_x, box_shape)
+                        for field in (rawrainratemap, reflectivity, sl3d, echotop10, echotop20, echotop30, echotop40, echotop45, echotop50)
+                    )
 
                     # Subset pixel_area and grid steps (unrolling indices when PBC rolled)
                     if area_method == "latlon":
@@ -412,9 +369,10 @@ def matchtbpf_singlefile(
                     logger.debug("Calculating convective core statistics")
 
                     # Get convective grid indices
-                    iccy, iccx = np.array(np.where(
-                        (sub_sl3d_map >= 1) & (sub_sl3d_map <= 2)
-                    ))
+                    core_mask = (sub_sl3d_map >= 1) & (sub_sl3d_map <= 2)
+                    if core_rainrate_thresh is not None:
+                        core_mask &= sub_rainrate_map > core_rainrate_thresh
+                    iccy, iccx = np.nonzero(core_mask)
                     ncorepix = len(iccy)
                     if ncorepix > 0:
                         ####################################################
@@ -552,15 +510,15 @@ def matchtbpf_singlefile(
                         # Label precipitation features
                         pfnumberlabelmap, numpf = label(binarypfmap)
 
-                        # Lat/lon grid: remove the PFs smaller than pf_link_area_thresh with the minimum pixel count of each
-                        # PF from its own mean pixel area (npix > ceil(pf_link_area_thresh / mean area), the test below)
+                        # Lat/lon grid: remove the PFs smaller than pf_min_area with the minimum pixel count of each
+                        # PF from its own mean pixel area (npix > ceil(pf_min_area / mean area), the test below)
                         if area_method == "latlon":
                             pfnumberlabelmap = remove_features_below_local_min(
-                                pfnumberlabelmap, sub_pixel_area, pf_link_area_thresh, rounding="ceil", strict=True,
+                                pfnumberlabelmap, sub_pixel_area, pf_min_area, rounding="ceil", strict=True,
                             )
                             min_npix = 0
                         else:
-                            min_npix = np.ceil(pf_link_area_thresh / (pixel_radius ** 2)).astype(int)
+                            min_npix = np.ceil(pf_min_area / (pixel_radius ** 2)).astype(int)
                         # Sort and renumber PFs, and remove small PFs
                         pf_number, pf_npix = sort_renumber(pfnumberlabelmap, min_npix)
                         # Update number of PFs after sorting and renumbering
@@ -1231,10 +1189,8 @@ def calc_cc_stats(
             iiccflagmap[iiccy, iiccx] = 1
 
             # Geometric statistics
-            _sub_reflectivity_map = np.copy(sub_reflectivity_map)
-            _sub_reflectivity_map[np.isnan(_sub_reflectivity_map)] = -9999
-            # _sub_reflectivity_map = np.full((subdimy, subdimx), -9999, dtype=float)
-            # _sub_reflectivity_map[iiccy, iiccx] = sub_reflectivity_map[iiccy, iiccx]
+            # (the reflectivity is the weight of the weighted centroid: missing and negative values have no weight)
+            _sub_reflectivity_map = np.where(sub_reflectivity_map > 0, sub_reflectivity_map, 0)
             ccproperties = regionprops(
                 iiccflagmap,
                 intensity_image=_sub_reflectivity_map,
@@ -1263,15 +1219,16 @@ def calc_cc_stats(
                     pass
                 ccorientation[icc - 1] = (ccproperties[0].orientation) * (180 / float(pi))
                 ccperimeter[icc - 1] = (ccproperties[0].perimeter * _pixel_length)
-            if ~np.isnan(ccminoraxis[icc - 1]) or ~np.isnan(ccmajoraxis[icc - 1]):
+            # (a core that is a single row or column of pixels can have a minor axis of 0: no aspect ratio)
+            if ccminoraxis[icc - 1] > 0:
                 ccaspectratio[icc - 1] = np.divide(ccmajoraxis[icc - 1], ccminoraxis[icc - 1])
             # Guard against NaN before converting to int: regionprops centroid/
             # centroid_weighted can return NaN when the intensity image has no
             # valid positive weights (e.g. all-NaN or all-zero intensity_image).
             _c = ccproperties[0].centroid
             _cw = ccproperties[0].centroid_weighted
-            _c_valid  = not (np.isnan(_c[0])  or np.isnan(_c[1]))
-            _cw_valid = not (np.isnan(_cw[0]) or np.isnan(_cw[1]))
+            _c_valid  = np.isfinite(_c[0]) and np.isfinite(_c[1])
+            _cw_valid = np.isfinite(_cw[0]) and np.isfinite(_cw[1])
             yc_local  = int(np.round(_c[0]))  if _c_valid  else -1
             xc_local  = int(np.round(_c[1]))  if _c_valid  else -1
             ywc_local = int(np.round(_cw[0])) if _cw_valid else -1
@@ -1535,7 +1492,9 @@ def calc_pf_stats(
 
             pfrainrate[ipf - 1] = np.nanmean(sub_rainrate_map[iipfy[:], iipfx[:]])
             pfmaxrainrate[ipf - 1] = np.nanmax(sub_rainrate_map[iipfy[:], iipfx[:]])
-            pfskewness[ipf - 1] = skew(sub_rainrate_map[iipfy[:], iipfx[:]])
+            # Skewness (undefined, NaN, if all the rain rates are equal, e.g., one pixel)
+            if np.ptp(sub_rainrate_map[iipfy, iipfx]) > 0:
+                pfskewness[ipf - 1] = skew(sub_rainrate_map[iipfy[:], iipfx[:]])
             pfaccumrain[ipf - 1] = np.nansum(sub_rainrate_map[iipfy[:], iipfx[:]])
             if iipfnpix_heavy > 0:
                 pfaccumrainheavy[ipf - 1] = np.nansum(
@@ -1639,8 +1598,8 @@ def calc_pf_stats(
                 pfperimeter[ipf - 1] = (
                         pfproperties[0].perimeter * _pixel_length
                 )
-            if ~np.isnan(pfminoraxis[ipf - 1]) or \
-                    ~np.isnan(pfmajoraxis[ipf - 1]):
+            # (a PF that is a single row or column of pixels can have a minor axis of 0: no aspect ratio)
+            if pfminoraxis[ipf - 1] > 0:
                 pfaspectratio[ipf - 1] = np.divide(
                     pfmajoraxis[ipf - 1], pfminoraxis[ipf - 1]
                 )
@@ -1649,8 +1608,8 @@ def calc_pf_stats(
             # valid positive weights (e.g. all-NaN or all-zero intensity_image).
             _c = pfproperties[0].centroid
             _cw = pfproperties[0].centroid_weighted
-            _c_valid  = not (np.isnan(_c[0])  or np.isnan(_c[1]))
-            _cw_valid = not (np.isnan(_cw[0]) or np.isnan(_cw[1]))
+            _c_valid  = np.isfinite(_c[0]) and np.isfinite(_c[1])
+            _cw_valid = np.isfinite(_cw[0]) and np.isfinite(_cw[1])
             yc_local  = int(np.round(_c[0]))  if _c_valid  else -1
             xc_local  = int(np.round(_c[1]))  if _c_valid  else -1
             ywc_local = int(np.round(_cw[0])) if _cw_valid else -1

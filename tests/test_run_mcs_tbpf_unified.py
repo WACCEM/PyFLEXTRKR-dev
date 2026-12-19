@@ -59,9 +59,9 @@ def test_the_robust_definition_is_required_and_the_message_explains_both_options
         config["robustmcs_definition"] = value
     message = _exit_message(config)
     # both options, the old scripts each one replaces and the keys each one needs
-    assert "robustmcs_definition must be one of ('feng21', 'mcsmip')" in message
+    assert "robustmcs_definition must be one of ('feng21', 'mcsmip', 'radar')" in message
     for text in ("mcsmip", "feng21", "run_mcs_tbpf_mcsmip.py", "run_mcs_tbpf_saag.py", "run_mcs_tbpf.py", "run_mcs_tbpf_wrf.py",
-                 "run_mcs_tbpf_gpm.py", "mcs_min_rainvol_thresh", "coefs_pf_area"):
+                 "run_mcs_tbpf_gpm.py", "run_mcs_tbpfradar3d.py", "mcs_min_rainvol_thresh", "coefs_pf_area"):
         assert text in message, text
 
 

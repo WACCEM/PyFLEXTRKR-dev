@@ -7,6 +7,14 @@ row tables as input (the output of matchtbpf_rows) and as output. The definition
 
     feng21   the definition of robustmcspf.define_robust_mcs_pf   (coefs_pf_area, coefs_pf_rr, coefs_pf_skew, coefs_pf_heavyratio, ...)
     mcsmip   the definition of robustmcspf_saag.define_robust_mcs_pf   (mcs_min_rainvol_thresh, heavy_rainrate_thresh, ...)
+    radar    the definition of robustmcs_radar.define_robust_mcs_radar, for feature_type tb_pf_radar3d: the largest PF has a major axis of
+             at least mcs_pf_majoraxis_thresh and convective echo of 45 dBZ or more for longer than mcs_pf_durationthresh (Feng et al. 2019).
+             The life cycle stages of the dense step are not calculated.
+
+With track_idc: True (definition radar) the tables also hold isolated deep convection (IDC, track_type 2 of identifymcs_tb_rows): a
+track with a convective core and a PF at the same time for at least idc_pf_durationthresh hours (idc_periods). An MCS from Tb that fails the
+radar test is tested as IDC too. Track variables: track_type (1 MCS, 2 IDC) and idc_source (0 for an MCS, 1 for IDC from Tb, 2 for an MCS
+from Tb that failed the radar MCS test).
 
 The tests of the two dense steps are applied to the flat arrays of every track (one position for every valid (track, time) entry of
 every track), expression by expression as in the dense modules, so the result is that of the dense step including its behaviour for
@@ -24,9 +32,10 @@ import warnings
 
 import numpy as np
 
+from pyflextrkr.identifymcs_tb_rows import TRACK_TYPE_IDC, TRACK_TYPE_MCS
 from pyflextrkr.rowstats import TableBuilder, gather_index, read_tables, subset_tracks, write_rows
 
-DEFINITIONS = ("feng21", "mcsmip")
+DEFINITIONS = ("feng21", "mcsmip", "radar")
 
 
 def feng21_mcs_periods(pf_majoraxis, pf_area, pf_rainrate, pf_skewness, volrain_all, volrain_heavy, time_res, params):
@@ -137,13 +146,76 @@ def mcsmip_mcs_periods(pf_majoraxis, pf_maxrainrate, volrain_all, time_res, para
     return status
 
 
+def radar_mcs_periods(pf_majoraxis, pf_cc45area, time_res, params):
+    """
+    The robust MCS test of one track by the radar definition: at which times is it an MCS?
+
+    The times when the largest PF has a major axis of at least mcs_pf_majoraxis_thresh and convective echo of at least 45 dBZ must
+    last longer than mcs_pf_durationthresh hours in total; they are split into periods at gaps of more than mcs_pf_gap time steps, and
+    a period of at least mcs_pf_durationthresh hours is an MCS period (robustmcs_radar.define_robust_mcs_radar).
+
+    Args:
+        pf_majoraxis, pf_cc45area: float32 arrays [duration]
+            Major axis [km] and area of convective 45-dBZ echo [km^2] of the largest PF at every time of the track.
+        time_res: float
+            Hours per time step.
+        params: dictionary
+            mcs_pf_majoraxis_thresh, mcs_pf_durationthresh, mcs_pf_gap.
+
+    Returns:
+        status: bool array [duration]
+            True at the times of the MCS periods.
+    """
+    status = np.zeros(len(pf_majoraxis), dtype=bool)
+    ipfmcs = np.flatnonzero((pf_majoraxis >= params["mcs_pf_majoraxis_thresh"]) & (pf_cc45area > 0))
+    # Duration threshold on the whole set of times (strictly longer)
+    if len(ipfmcs) == 0 or not len(ipfmcs) * time_res > params["mcs_pf_durationthresh"]:
+        return status
+    # Loop over the periods of consecutive times: the duration test
+    for group in np.split(ipfmcs, np.where(np.diff(ipfmcs) > params["mcs_pf_gap"])[0] + 1):
+        if (group[-1] - group[0] + 1) * time_res >= params["mcs_pf_durationthresh"]:
+            status[group] = True
+    return status
+
+
+def idc_periods(core_area, pf_area, offsets, time_res, params):
+    """
+    The radar test of isolated deep convection, for all the tracks: at which times is there a convective core and a PF?
+
+    Args:
+        core_area, pf_area: float arrays [nentries]
+            Area [km^2] of the largest convective core and of the largest PF of every entry (flat, track after track; NaN for none).
+        offsets: int array [ntracks + 1]
+            Start of every track in the flat arrays plus the end of the last.
+        time_res: float
+            Hours per time step.
+        params: dictionary
+            idc_core_area_thresh, idc_pf_area_thresh: areas to exceed [km^2] (0: any core / PF, i.e., at least one pixel on any grid).
+            idc_pf_durationthresh: minimum total time [hours].
+
+    Returns:
+        status: bool array [nentries]
+            True at the times with a core and a PF, only for the tracks that pass the duration.
+        is_idc: bool array [ntracks]
+            The tracks that pass.
+    """
+    with np.errstate(invalid="ignore"):
+        status = (core_area > params["idc_core_area_thresh"]) & (pf_area > params["idc_pf_area_thresh"])
+    # Number of such times of every track (a cumulative sum, so that a track without entries gives 0)
+    total = np.concatenate([[0], np.cumsum(status)])
+    ntimes = total[offsets[1:]] - total[offsets[:-1]]
+    is_idc = (ntimes > 0) & (ntimes * time_res >= params["idc_pf_durationthresh"])
+    return status & np.repeat(is_idc, np.diff(offsets)), is_idc
+
+
 def robustmcs_params(config):
     """
     The config values of the robust MCS definition that is chosen by robustmcs_definition.
 
     Args:
         config: dictionary
-            Config (robustmcs_definition: 'feng21' or 'mcsmip', and the keys of that definition).
+            Config (robustmcs_definition: 'feng21', 'mcsmip' or 'radar', and the keys of that definition). With track_idc: True
+            also idc_core_area_thresh, idc_pf_area_thresh (defaults: 0 km^2) and idc_pf_durationthresh (default: one time step).
 
     Returns:
         definition, params: string, dictionary
@@ -155,15 +227,25 @@ def robustmcs_params(config):
     definition = config.get("robustmcs_definition")
     if definition not in DEFINITIONS:
         raise ValueError(f"robustmcs_definition must be one of {DEFINITIONS}, not {definition!r}")
-    keys = ["mcs_pf_majoraxis_thresh", "max_pf_majoraxis_thresh", "mcs_pf_durationthresh", "mcs_pf_majoraxis_for_lifetime", "mcs_pf_gap"]
+    if config.get("track_idc", False) and definition != "radar":
+        raise ValueError(f"track_idc needs robustmcs_definition 'radar' (feature_type tb_pf_radar3d), not {definition!r}")
+    keys = ["mcs_pf_majoraxis_thresh", "mcs_pf_durationthresh", "mcs_pf_majoraxis_for_lifetime", "mcs_pf_gap"]
     if definition == "feng21":
-        keys += ["coefs_pf_area", "coefs_pf_rr", "coefs_pf_skew", "coefs_pf_heavyratio"]
+        keys += ["max_pf_majoraxis_thresh", "coefs_pf_area", "coefs_pf_rr", "coefs_pf_skew", "coefs_pf_heavyratio"]
+    elif definition == "radar":
+        if "radar3d" not in str(config.get("feature_type", "")):
+            raise ValueError("robustmcs_definition 'radar' needs the radar PF statistics of feature_type tb_pf_radar3d")
     else:
+        keys += ["max_pf_majoraxis_thresh"]
         keys += ["mcs_min_rainvol_thresh", "heavy_rainrate_thresh", "mcs_volrain_duration_thresh"]
     missing = [k for k in keys if k not in config]
     if missing:
         raise ValueError(f"robustmcs_definition {definition!r} needs the config keys {missing}")
-    return definition, {k: config[k] for k in keys}
+    params = {k: config[k] for k in keys}
+    if config.get("track_idc", False):
+        params.update(idc_core_area_thresh=config.get("idc_core_area_thresh", 0), idc_pf_area_thresh=config.get("idc_pf_area_thresh", 0),
+                      idc_pf_durationthresh=config.get("idc_pf_durationthresh", config.get("datatimeresolution", 0)))
+    return definition, params
 
 
 def define_robust_mcs_pf_rows(config):
@@ -205,6 +287,8 @@ def define_robust_mcs_pf_rows(config):
         pf_area, pf_rainrate, pf_skewness = entries["pf_area__0"], entries["pf_rainrate__0"], entries["pf_skewness__0"]
         # Rain volume of all the PF and of their heavy rain: summed over the PF, NaN skipped
         volrain_all, volrain_heavy = np.nansum(pf_columns("pf_accumrain"), axis=1), np.nansum(pf_columns("pf_accumrainheavy"), axis=1)
+    elif definition == "radar":
+        pf_cc45area = entries["pf_cc45area__0"]
     else:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", category=RuntimeWarning)
@@ -215,14 +299,21 @@ def define_robust_mcs_pf_rows(config):
     # The robust MCS test, per track
     #########################################################################
     status_flat = np.zeros(nentries, dtype=bool)
-    # Loop over the tracks: the times of its MCS periods
-    for nt in range(ntracks):
+    # With track_idc the tables also hold IDC, which are not tested as MCS
+    track_idc = config.get("track_idc", False)
+    if track_idc and "track_type" not in tables.tracks:
+        raise ValueError("track_idc: the PF statistics have no track_type, run identifymcs and matchpf with track_idc: True first")
+    tb_type = np.asarray(tables.tracks["track_type"]) if track_idc else np.full(ntracks, TRACK_TYPE_MCS)
+    # Loop over the MCS tracks: the times of its MCS periods
+    for nt in np.flatnonzero(tb_type == TRACK_TYPE_MCS):
         sl = slice(offsets[nt], offsets[nt + 1])
         if duration[nt] <= 0:
             continue
         if definition == "feng21":
             status_flat[sl] = feng21_mcs_periods(pf_majoraxis[sl], pf_area[sl], pf_rainrate[sl], pf_skewness[sl], volrain_all[sl],
                                                  volrain_heavy[sl], time_res, params)
+        elif definition == "radar":
+            status_flat[sl] = radar_mcs_periods(pf_majoraxis[sl], pf_cc45area[sl], time_res, params)
         else:
             status_flat[sl] = mcsmip_mcs_periods(pf_majoraxis[sl], pf_maxrainrate[sl], volrain_all[sl], time_res, params)
     # Robust MCS: the tracks with at least one MCS time
@@ -230,12 +321,23 @@ def define_robust_mcs_pf_rows(config):
     nonempty = duration > 0
     if nonempty.any():
         has_status[nonempty] = np.add.reduceat(status_flat.astype(np.int64), offsets[:-1][nonempty]) > 0
-    trackid_mcs = np.flatnonzero(has_status)
-    nmcs = len(trackid_mcs)
-    if nmcs == 0:
-        logger.warning("No robust MCS found. The tables are empty.")
+    keep_track = has_status
+    if track_idc:
+        # IDC: the other tracks with a convective core and a PF; an MCS from Tb that failed the radar test is IDC with idc_source 2
+        idc_status, has_core = idc_periods(entries["pf_corearea__0"], entries["pf_area__0"], offsets, time_res, params)
+        is_idc = has_core & ~has_status
+        track_type = np.where(has_status, TRACK_TYPE_MCS, np.where(is_idc, TRACK_TYPE_IDC, 0)).astype(np.int16)
+        idc_source = np.where(is_idc, np.where(tb_type == TRACK_TYPE_MCS, 2, 1), 0).astype(np.int16)
+        keep_track = track_type > 0
+        logger.info(f"Number of IDC: {np.count_nonzero(is_idc)} ({np.count_nonzero(idc_source == 2)} of them are MCS from Tb that failed the "
+                    f"radar MCS test); tracks without a convective core and PF (dropped): {np.count_nonzero(~keep_track)}")
+    if not has_status.any():
+        logger.warning("No robust MCS found." + ("" if keep_track.any() else " The tables are empty."))
     else:
-        logger.info(f"Number of robust MCS: {nmcs}")
+        logger.info(f"Number of robust MCS: {np.count_nonzero(has_status)}")
+    # The tracks that are kept (the robust MCS, with track_idc also the IDC)
+    trackid_mcs = np.flatnonzero(keep_track)
+    nmcs = len(trackid_mcs)
 
     #########################################################################
     # The robust tracks, their lifetime with a significant PF, and the PF status of every time
@@ -268,7 +370,19 @@ def define_robust_mcs_pf_rows(config):
     builder.global_attrs.update({
         "MCS_PF_majoraxis_thresh": params["mcs_pf_majoraxis_thresh"], "MCS_PF_duration_thresh": params["mcs_pf_durationthresh"],
         "PF_PF_min_majoraxis_thresh": params["mcs_pf_majoraxis_for_lifetime"]})
-    if definition == "feng21":
+    if track_idc:
+        builder.add_track_var("track_type", track_type[trackid_mcs], {
+            "long_name": "Type of the track: 1 = MCS, 2 = isolated deep convection (IDC)", "units": "unitless"})
+        builder.add_track_var("idc_source", idc_source[trackid_mcs], {
+            "long_name": "Where the type comes from: 0 = MCS, 1 = IDC from Tb, 2 = IDC that is an MCS from Tb but failed the radar MCS test",
+            "units": "unitless"})
+        builder.add_entry_var("idc_status", np.where((idc_status & np.repeat(is_idc, duration))[index], 1, fillval).astype(np.int64), {
+            "long_name": "Times with a convective core and a PF of an IDC track. 1 = Yes", "units": "unitless", "_FillValue": fillval},
+            fill=fillval)
+        builder.global_attrs.update({k: params[k] for k in ("idc_core_area_thresh", "idc_pf_area_thresh", "idc_pf_durationthresh")})
+    if definition == "radar":
+        builder.global_attrs["robustmcs_definition"] = "radar: PF major axis and convective 45-dBZ echo"
+    elif definition == "feng21":
         builder.global_attrs.update({k: params[k] for k in ("coefs_pf_area", "coefs_pf_rr", "coefs_pf_skew", "coefs_pf_heavyratio")})
     else:
         builder.global_attrs.update({k: params[k] for k in ("heavy_rainrate_thresh", "mcs_min_rainvol_thresh",

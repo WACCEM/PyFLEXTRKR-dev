@@ -12,7 +12,7 @@ Identifies convective cloud objects from infrared brightness temperature (+ opti
 
 | # | Function | Called from | Purpose |
 |---|----------|-------------|---------|
-| 1 | `scipy.signal.medfilt2d` | `idclouds_tbpf` (line 275) | Median-filters the raw Tb field and uses the filtered values to fill in missing/NaN pixels before thresholding. |
+| 1 | `numpy` sort over a sliding window | `fill_missing_median` (called by `idclouds_tbpf`) | Fills missing Tb pixels with the median of the valid pixels in a `medfiltsize` window; valid pixels do not change. (Replaced `scipy.signal.medfilt2d`, which is undefined with missing data.) |
 
 ### Branch: `cloudidmethod == "label_grow"` → `label_and_grow_features()` (`pyflextrkr/label_and_grow_features.py`)
 
@@ -52,7 +52,7 @@ Confirmed **no** image-analysis calls in `sort_renumber`, `sort_renumber2vars`, 
 
 | # | Function | Called from | Purpose |
 |---|----------|-------------|---------|
-| 17 | `scipy.ndimage.median_filter` | `gridrad_sl3d` helper (line 364) | 2D median filter over each low-level vertical layer to compute local background reflectivity; the difference from the raw field becomes the "peakedness" convective indicator. |
+| 17 | `numpy` sort over a sliding window, or `scipy.ndimage.median_filter` | `nanmedian_at_echo` (called by `gridrad_sl3d`) | Median of the valid pixels in the background box at each low-level height, for the peakedness test. `sl3d_background_method: scipy` uses the SciPy filter, which is undefined with missing data. |
 | 18 | `scipy.ndimage.uniform_filter` | `gridrad_sl3d` helper (line 394) | 3×3 neighborhood-mean of the binary convective mask, used to prune isolated single-pixel convective classifications. |
 | 19 | `scipy.ndimage.uniform_filter` | `gridrad_sl3d` helper (line 402) | 3×3 neighborhood-mean recomputed after pruning, to expand convection to adjacent similarly-intense pixels. |
 | 20 | `scipy.ndimage.uniform_filter` | `gridrad_sl3d` helper (line 439) | 3D neighborhood-mean (`[1,3,3]` kernel) of the finite-echo mask, a coverage-fraction test used when detecting convective updraft weak-echo regions. |
@@ -118,7 +118,7 @@ Confirmed **no** image-analysis calls in `sort_renumber` (pure NumPy relabeling/
 | Library | Functions used |
 |---|---|
 | `scipy.ndimage` | `label`, `binary_dilation`, `generate_binary_structure`, `distance_transform_edt`, `convolve`, `grey_dilation`, `median_filter`, `uniform_filter` |
-| `scipy.signal` | `medfilt2d`, `fftconvolve`, `convolve` (FFT method) |
+| `scipy.signal` | `fftconvolve`, `convolve` (FFT method) |
 | `astropy.convolution` | `Box2DKernel`, `convolve` |
 | `skimage.feature` | `peak_local_max` |
 | `skimage.segmentation` | `watershed` |

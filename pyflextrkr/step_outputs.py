@@ -40,7 +40,7 @@ from pyflextrkr.rowstats import stats_exists
 from pyflextrkr.step_timing import timed_step
 
 STEPS = ("idfeature", "tracksingle", "gettracks", "trackstats", "identifymcs", "matchpf", "robustmcs", "regionprops", "mapfeature",
-         "speed", "dense_netcdf", "rainmap", "trackpcp", "preprocess", "remap", "remap_healpix", "regrid_mask")
+         "speed", "dense_netcdf", "rainmap", "monthly_stats", "trackpcp", "preprocess", "remap", "remap_healpix", "regrid_mask")
 
 
 def track_file_name(new_basetime, filebase="track_"):
@@ -661,7 +661,8 @@ def _check_identifymcs_tb(config, strict):
     names, ntracks, message = _variables_and_tracks(config, config["mcstbstats_filebase"])
     if names is None:
         return False, message
-    missing = [v for v in ("mcs_status", "ccs_area", "track_duration") if v not in names]
+    needed = ("mcs_status", "ccs_area", "track_duration") + (("track_type",) if config.get("track_idc", False) else ())
+    missing = [v for v in needed if v not in names]
     return (not missing and ntracks > 0), (f"variables {missing} are missing" if missing else f"{ntracks} MCS tracks")
 
 
@@ -713,7 +714,8 @@ def _check_robustmcs(config, strict):
     names, ntracks, message = _variables_and_tracks(config, config["mcsrobust_filebase"])
     if names is None:
         return False, message
-    missing = [v for v in ("pf_mcsstatus", "pf_lifetime", "track_duration") if v not in names]
+    needed = ("pf_mcsstatus", "pf_lifetime", "track_duration") + (("track_type", "idc_source") if config.get("track_idc", False) else ())
+    missing = [v for v in needed if v not in names]
     return (not missing and ntracks > 0), (f"variables {missing} are missing" if missing else f"{ntracks} robust MCS tracks")
 
 
@@ -742,6 +744,30 @@ def _check_rainmap(config, strict):
     missing = [f for f in files if not os.path.isfile(f) or os.path.getsize(f) == 0]
     if missing:
         return False, f"{len(missing)} of {len(files)} monthly files are missing or empty, e.g. {missing[0]}"
+    return True, f"{len(files)} monthly files"
+
+
+def _check_monthly_stats(config, strict):
+    """
+    The monthly statistics maps: one file for every calendar month of the period that has pixel-level files (monthly_stats_driver).
+
+    Args:
+        config: dictionary
+            Loaded config of the run.
+        strict: bool
+            Not used (the files are written under their final name when they are complete).
+
+    Returns:
+        ok: bool
+            True if the outputs pass the check.
+        message: string
+            What was found (shown in the log).
+    """
+    from pyflextrkr.monthly_stats_driver import expected_outputs
+    files = expected_outputs(config)
+    missing = [f for f in files if not os.path.isfile(f)]
+    if missing or not files:
+        return False, f"{len(missing)} of {len(files)} monthly files are missing"
     return True, f"{len(files)} monthly files"
 
 
@@ -837,7 +863,7 @@ def _check_unchecked(config, strict):
 
 CHECKS["dense_netcdf"] = _check_dense_netcdf
 CHECKS_TBPF = {"identifymcs": _check_identifymcs_tb, "matchpf": _check_matchpf, "robustmcs": _check_robustmcs, "rainmap": _check_rainmap,
-               "dense_netcdf": _check_dense_netcdf, "remap": _check_remap, "preprocess": _check_unchecked, "remap_healpix": _check_unchecked,
+               "monthly_stats": _check_monthly_stats, "dense_netcdf": _check_dense_netcdf, "remap": _check_remap, "preprocess": _check_unchecked, "remap_healpix": _check_unchecked,
                "regrid_mask": _check_unchecked}
 
 
@@ -937,7 +963,8 @@ def run_step(step, config, state, func, client=None, **kwargs):
     return result
 
 
-STEPS_AFTER_TRACKSTATS = ("identifymcs", "matchpf", "robustmcs", "regionprops", "mapfeature", "speed", "dense_netcdf", "rainmap", "trackpcp",
+STEPS_AFTER_TRACKSTATS = ("identifymcs", "matchpf", "robustmcs", "regionprops", "mapfeature", "speed", "dense_netcdf", "rainmap", "monthly_stats",
+                          "trackpcp",
                           "remap_healpix", "regrid_mask")
 
 

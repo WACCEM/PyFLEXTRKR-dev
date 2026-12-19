@@ -1,0 +1,147 @@
+"""Tests of the SL3D classification (pyflextrkr/sl3d_func.py) with synthetic 3D reflectivity."""
+import importlib.util
+import os
+
+import numpy as np
+import pandas as pd
+import pytest
+import xarray as xr
+
+from pyflextrkr.sl3d_func import background_halfwidth, layer_thickness, nanmedian_at_echo, run_sl3d, sl3d_params
+
+
+def make_dataset(heights=np.arange(1, 16), seed=0, missing=False):
+    """
+    Synthetic radar volume: stratiform echo with two convective cells on a 0.04 degree grid.
+
+    Args:
+        heights: np.array [z] (default: 1 to 15 km)
+            Levels [km].
+        seed: int (default: 0)
+            Seed of the noise.
+        missing: bool (default: False)
+            Set the echo above 12 km and 70 % of the pixels in the left part of the domain to NaN.
+
+    Returns:
+        ds: Xarray Dataset
+    """
+    ny, nx = 60, 70
+    lat, lon = 35 + 0.04 * np.arange(ny), -100 + 0.04 * np.arange(nx)
+    z = np.asarray(heights, dtype=float)
+    yy, xx = np.mgrid[:ny, :nx]
+    rng = np.random.default_rng(seed)
+    noise = rng.normal(0, 1, (ny, nx))
+    # Stratiform echo that decreases with height, and cells that are strong up to 12 km
+    refl = np.repeat((30 + noise)[None], len(z), axis=0) - 2.0 * np.maximum(z - 4, 0)[:, None, None]
+    for y0, x0 in ((20, 45), (42, 55)):
+        refl += 25 * np.exp(-((yy - y0) ** 2 + (xx - x0) ** 2) / 8.0) * (z < 12)[:, None, None]
+    if missing:
+        refl[z > 12] = np.nan
+        # (scattered echo: most of the pixels around an echo have none)
+        refl[:, (xx < 20) & (rng.random((ny, nx)) < 0.7)] = np.nan
+    return xr.Dataset({"refl": (("time", "z", "lat", "lon"), refl[None].astype(np.float32)),
+                       "zmelt": (("time", "lat", "lon"), np.full((1, ny, nx), 4.2, np.float32))},
+                      coords={"time": [pd.Timestamp("2021-07-01")], "z": z, "lat": lat, "lon": lon})
+
+
+CONFIG = dict(x_dimname="lon", y_dimname="lat", z_dimname="z", x_coordname="lon", y_coordname="lat", z_coordname="z",
+              reflectivity_varname="refl", meltlevel_varname="zmelt", pixel_radius=4.0, area_method="latlon", background_Box=12.0)
+
+
+def classify(ds, **keys):
+    """SL3D classes of a Dataset with the test config and the additional keys."""
+    return run_sl3d(ds, dict(CONFIG, **keys))[0]["sl3d"]
+
+
+def test_original_code_is_reproduced_without_missing_data():
+    """For data without missing values the 'uniform' box and the 'scipy' median give the classes of the code before the change."""
+    path = os.path.join(os.path.dirname(__file__), "reference", "sl3d_func_main.py")
+    spec = importlib.util.spec_from_file_location("sl3d_func_main", path)
+    old = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(old)
+    ds = make_dataset()
+    config = dict(CONFIG, radardatasource="gridrad", sl3d_window="uniform", sl3d_background_method="scipy")
+    new_class = run_sl3d(ds.copy(deep=True), config)[0]["sl3d"]
+    old_class = old.run_sl3d(ds.copy(deep=True), config)[0]["sl3d"]
+    assert np.isin(new_class, (1, 2)).sum() > 10
+    np.testing.assert_array_equal(new_class, old_class)
+
+
+def test_median_ignores_missing_data():
+    """The background is the median of the valid pixels of a box that can change with latitude."""
+    rng = np.random.default_rng(1)
+    field = rng.uniform(0, 50, (30, 40)).astype(np.float32)
+    field[rng.random(field.shape) < 0.5] = np.nan
+    hy, hx = np.full(30, 2), np.where(np.arange(30) < 15, 3, 4)
+    result = nanmedian_at_echo(field, hy, hx, chunk=50)
+    # Loop over the pixels: brute force
+    for y, x in np.ndindex(field.shape):
+        if np.isnan(field[y, x]):
+            assert np.isnan(result[y, x])
+        else:
+            box = field[max(y - hy[y], 0):y + hy[y] + 1, max(x - hx[y], 0):x + hx[y] + 1]
+            assert result[y, x] == pytest.approx(np.nanmedian(box), abs=1e-4)
+
+
+def test_box_follows_the_grid_spacing():
+    """The 12 km box has more pixels where the longitude spacing is smaller (high latitude) and on a finer grid."""
+    lon2d, lat2d = np.meshgrid(np.arange(0, 2, 0.04), np.arange(0, 70, 0.04))
+    config = dict(area_method="latlon")
+    hy, hx = background_halfwidth(lon2d, lat2d, config, sl3d_params(config))
+    assert hx[0] == 3 and hx[-1] == round(12 / (0.04 * 111.195 * np.cos(np.radians(lat2d[-1, 0]))))
+    assert (hy == 3).all()
+    config = dict(area_method="fixed", pixel_radius=1.0)
+    assert (background_halfwidth(lon2d, lat2d, config, sl3d_params(config))[0] == 12).all()
+
+
+def test_uneven_levels_give_the_classes_of_even_levels():
+    """The column fraction is weighted by the layer thickness: levels at 0.5 km below 5 km change few classes."""
+    np.testing.assert_allclose(layer_thickness(np.array([1.0, 2.0, 3.0])), 1)
+    fine = np.concatenate([np.arange(1, 5, 0.5), np.arange(5, 16)])
+    even, uneven = classify(make_dataset()), classify(make_dataset(fine))
+    assert np.mean(even != uneven) < 0.02
+    # The selected 1 km levels of the uneven data are exactly the even data
+    selected = classify(make_dataset(fine), sl3d_heights=list(range(1, 16)))
+    np.testing.assert_array_equal(selected, even)
+    with pytest.raises(ValueError, match="sl3d_heights"):
+        classify(make_dataset(), sl3d_heights=[1.5])
+
+
+def test_no_echo_flag_and_minimum_reflectivity():
+    """The no-echo flag is missing data; only the comparison option classifies with it. Weak echo can be left out."""
+    ds = make_dataset(missing=True)
+    flagged = ds.copy(deep=True)
+    flagged["refl"] = flagged["refl"].fillna(-99)
+    expected = classify(ds)
+    np.testing.assert_array_equal(classify(flagged, reflectivity_noecho_values=[-99.0]), expected)
+    out = run_sl3d(flagged, dict(CONFIG, reflectivity_noecho_values=[-99.0], sl3d_noecho_as_value=True))[0]
+    assert (out["sl3d"] != expected).any() and np.nanmin(out["reflectivity_comp"]) > -99
+    assert (classify(ds, sl3d_min_reflectivity=-50) == expected).all()
+    # A volume with only weak echo is no echo if it is below the minimum; the output reflectivity does not change
+    weak = ds.copy(deep=True)
+    weak["refl"] = weak["refl"] * 0 - 10
+    out = run_sl3d(weak, dict(CONFIG, sl3d_min_reflectivity=0))[0]
+    assert (out["sl3d"] == 0).all() and np.nanmax(out["reflectivity_comp"]) == -10
+
+
+def test_input_is_not_changed():
+    """The classification does not change the input Dataset (the gap filling works on a copy)."""
+    ds = make_dataset(missing=True)
+    ds["zmelt"][0, 0, 0] = np.nan
+    before = ds.copy(deep=True)
+    classify(ds)
+    xr.testing.assert_identical(ds, before)
+
+
+def test_lowlevel_reflectivity_is_filled_only_where_not_observed():
+    """A level below the terrain takes the next observed level up to the fill height; a no-echo flag is an observation."""
+    ds = make_dataset()
+    ds["refl"][0, 1, 0, :3] = np.nan          # 2 km is not observed ...
+    ds["refl"][0, 2, 0, 1] = np.nan           # ... nor is 3 km here
+    ds["refl"][0, 2, 0, 2] = -99              # ... and 3 km has no echo here
+    ds["refl"][0, 1, 0, 3] = -99              # 2 km has no echo
+    low = lambda **keys: run_sl3d(ds, dict(CONFIG, reflectivity_noecho_values=[-99.0], **keys))[0]["reflectivity_lowlevel"][0, :5]
+    value = ds["refl"].values[0, :, 0]
+    np.testing.assert_array_equal(low(), [np.nan, np.nan, np.nan, np.nan, value[1, 4]])
+    np.testing.assert_array_equal(low(dbz_lowlevel_fill_height=3), [value[2, 0], np.nan, np.nan, np.nan, value[1, 4]])
+    np.testing.assert_array_equal(low(dbz_lowlevel_fill_height=4), [value[2, 0], value[3, 1], np.nan, np.nan, value[1, 4]])
