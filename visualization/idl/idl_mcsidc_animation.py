@@ -27,7 +27,9 @@ DEFAULTS = dict(
     start_date=None, end_date=None,                       # 'YYYY-MM-DDTHH' (or with :MM)
     # The files of the IDL FLEXTRKR tracking: the folder of the pixel-level files (mcstrack_*.nc), the statistics file
     # (robust_mcs_tracks_*.nc), the base name and the time format of the pixel-level file names
-    pixel_path=None, trackstats_file=None, pixel_filebase='mcstrack_', time_format='yyyymodd_hhmm',
+    # (var2_varname None: 'reflectivity'; for the files of PyFLEXTRKR: time_format 'yyyymodd_hhmmss', var2_varname 'reflectivity_lowlevel',
+    # trackstats_file the folder mcs_tracks_final_*.rows)
+    pixel_path=None, trackstats_file=None, pixel_filebase='mcstrack_', time_format='yyyymodd_hhmm', var2_varname=None,
     # Map extent: lon_min, lon_max, lat_min, lat_max (None: the whole domain of the data); subset 1 reads only the pixels of the extent
     lon_min=None, lon_max=None, lat_min=None, lat_max=None, subset=0,
     # 2 panels: 'top_bottom' (panel (a) above panel (b)) or 'left_right'
@@ -139,7 +141,7 @@ def plot_options(p):
     return dict(
         start=p['start_date'], end=p['end_date'],
         pixel_path=p['pixel_path'], trackstats_file=p['trackstats_file'], pixel_filebase=p['pixel_filebase'],
-        time_format=p['time_format'],
+        time_format=p['time_format'], var2_varname=p['var2_varname'],
         panels=p['panels'],
         extent=extent if all(v is not None for v in extent) else None,
         subset=p['subset'],

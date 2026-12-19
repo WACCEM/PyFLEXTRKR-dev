@@ -474,7 +474,8 @@ def work_for_time_loop(datafile, track_dict, map_info, plot_info, config, ifile)
     else:
         sel = lambda name: ds[name].squeeze()
     tn = sel('cloudtracknumber').data
-    tn_type = sel('cloudtracknumber_type').data
+    # (the PyFLEXTRKR files call the class of the track track_type, with the same values)
+    tn_type = sel('cloudtracknumber_type' if 'cloudtracknumber_type' in ds else 'track_type').data
     lon = sel('longitude')
     lat = sel('latitude')
     tb = sel(tb_varname).data if panels == 2 else None
