@@ -4,6 +4,39 @@ from collections import deque
 from skimage.segmentation import watershed
 from skimage.feature import peak_local_max
 from scipy.ndimage import label
+from pyflextrkr.ft_utilities import get_pixel_area, get_mean_pixel_length
+
+
+def _labels_as_int(label_array):
+    """
+    Integer, NaN- and negative-safe working copy of a label array, for use as
+    a bincount/lookup-table index in sort_renumber/sort_renumber2vars.
+
+    NaN and negative values are mapped to 0 (background): neither ever
+    equalled a positive label number in the original `== ilabelcell`
+    per-label comparisons those functions used to do, so neither was ever
+    counted toward, or renumbered into, any cell before this helper existed.
+    Clamping negatives to 0 here (rather than leaving them as-is) matters
+    specifically for lookup-table renumbering: an uncontrolled negative value
+    used directly as a LUT index would silently wrap around to a valid
+    positive index instead of resolving to background.
+
+    Args:
+        label_array: np.ndarray()
+            Labeled array (int or float dtype, float may contain NaN).
+
+    Returns:
+        np.ndarray(int64)
+            Same shape, dtype int64, NaN/negative -> 0.
+    """
+    if np.issubdtype(label_array.dtype, np.floating):
+        label_int = np.nan_to_num(label_array, nan=0).astype(np.int64)
+    else:
+        label_int = label_array.astype(np.int64, copy=False)
+    if label_int.min(initial=0) < 0:
+        label_int = np.where(label_int < 0, 0, label_int)
+    return label_int
+
 
 def sort_renumber(
     labelcell_number2d,
@@ -38,33 +71,60 @@ def sort_renumber(
 
     # Check if there is any cells identified
     if nlabelcells > 0:
+        nlabelcells = int(nlabelcells)
 
+        # Integer, NaN/negative-safe working copy for the bincount/lookup-
+        # table operations below, which all require integer input (fancy
+        # indexing, bincount), while the incoming array may be float with NaN
+        # (the nanmax above already anticipates that). See _labels_as_int's
+        # docstring for why NaN/negative -> 0 reproduces the original ==
+        # comparisons' behavior exactly.
+        labelcell_int = _labels_as_int(labelcell_number2d)
+
+        # Count pixels (or, if grid_area is given, total area) per label in a
+        # single pass, instead of one np.count_nonzero(... == ilabelcell)
+        # scan of the *entire* domain per label - O(n_labels x domain_size),
+        # confirmed via profiling to be the dominant cost of this function on
+        # large domains with many labels (~500s/frame on a 1200x3600 global
+        # Tb field with ~1000+ core labels, vs milliseconds below).
+        #
+        # A plain `np.unique(labelcell_number2d, return_counts=True)` was
+        # tried here before and reverted (see the preserved comment below) -
+        # its result is positional (cellnum[i]/counts[i] line up by position
+        # in the unique-values array), so a gap in label numbering silently
+        # misaligns indexing by position instead of by label value. bincount
+        # sidesteps that entirely: its bin index *is* the label value, so
+        # there is no positional-alignment risk regardless of gaps - same
+        # fix pattern (value-indexed lookup, not positional) as Bug A/B
+        # elsewhere in this PR.
         labelcell_npix = np.full(nlabelcells, -999, dtype=int)
-        # Loop over each labeled cell
-        for ilabelcell in range(1, nlabelcells + 1):
-            # Count number of pixels for the cell
-            ilabelcell_npix = np.count_nonzero(labelcell_number2d == ilabelcell)
-            # Check if grid_area is supplied
-            if grid_area is None:
-                # If cell npix > min size threshold
-                if ilabelcell_npix > min_size:
-                    labelcell_npix[ilabelcell - 1] = ilabelcell_npix
-            else:
-                # If grid_area is supplied, sum grid area for the cell
-                ilabelcell_area = np.sum(grid_area[labelcell_number2d == ilabelcell])
-                # If cell area > min size threshold
-                if ilabelcell_area > min_size:
-                    labelcell_npix[ilabelcell - 1] = ilabelcell_npix
+        npix_by_label = np.bincount(labelcell_int.ravel(), minlength=nlabelcells + 1)
+        if grid_area is None:
+            # If cell npix > min size threshold
+            keep = npix_by_label[1:nlabelcells + 1] > min_size
+        else:
+            # If grid_area is supplied, sum grid area for each cell the same
+            # value-indexed way, via bincount's weights.
+            area_by_label = np.bincount(
+                labelcell_int.ravel(), weights=grid_area.ravel(),
+                minlength=nlabelcells + 1,
+            )
+            # If cell area > min size threshold
+            keep = area_by_label[1:nlabelcells + 1] > min_size
+        labelcell_npix[keep] = npix_by_label[1:nlabelcells + 1][keep]
 
-
-        # # This faster approach does not work
-        # # Because when labelcell_number2d is not sequentially numbered (e.g., when some cells are removed)
-        # # This approach does not get the same sequence with the above one
-        # # Count number of pixels for each unique cells
-        # cellnum, labelcell_npix = np.unique(labelcell_number2d, return_counts=True)
-        # # Remove background and cells below size threshold
-        # labelcell_npix = labelcell_npix[(cellnum > 0)]
-        # labelcell_npix[(labelcell_npix <= min_size)] = -999
+        # # Original per-label loop, replaced by the value-indexed bincount
+        # # approach above (equivalence covered by
+        # # tests/test_sort_renumber_equivalence.py):
+        # for ilabelcell in range(1, nlabelcells + 1):
+        #     ilabelcell_npix = np.count_nonzero(labelcell_number2d == ilabelcell)
+        #     if grid_area is None:
+        #         if ilabelcell_npix > min_size:
+        #             labelcell_npix[ilabelcell - 1] = ilabelcell_npix
+        #     else:
+        #         ilabelcell_area = np.sum(grid_area[labelcell_number2d == ilabelcell])
+        #         if ilabelcell_area > min_size:
+        #             labelcell_npix[ilabelcell - 1] = ilabelcell_npix
 
         # Check if any of the cells passes the size threshold test
         ivalidcells = np.where(labelcell_npix > 0)[0]
@@ -85,20 +145,29 @@ def sort_renumber(
             sortedcell_npix = np.copy(labelcell_npix[order])
             sortedcell_number1d = np.copy(labelcell_number1d[order])
 
-            # Loop over the 2D cell number to re-number them by size
-            cellstep = 0
-            for icell in range(0, ncells):
-                # Find 2D indices that match the cell number
-                sortedcell_indices = np.where(
-                    labelcell_number2d == sortedcell_number1d[icell]
-                )
-                # Get one of the dimensions from the 2D indices to count the size
-                nsortedcellindices = len(sortedcell_indices[1])
-                # Check if the size matches the sorted cell size
-                if nsortedcellindices == sortedcell_npix[icell]:
-                    # Renumber the cell in 2D
-                    cellstep += 1
-                    sortedlabelcell_number2d[sortedcell_indices] = np.copy(cellstep)
+            # Renumber the 2D cell labels by size via a single lookup-table
+            # pass, instead of one np.where(... == label) full-domain scan
+            # per surviving cell - the second O(n_labels x domain_size) cost
+            # in this function (same LUT-densify pattern as Bug B in
+            # label_and_grow_features.py's PBC-crop path).
+            lut = np.zeros(nlabelcells + 1, dtype=int)
+            lut[sortedcell_number1d] = np.arange(1, ncells + 1)
+            sortedlabelcell_number2d = lut[labelcell_int]
+
+            # # Original per-cell loop, replaced by the LUT above:
+            # cellstep = 0
+            # for icell in range(0, ncells):
+            #     # Find 2D indices that match the cell number
+            #     sortedcell_indices = np.where(
+            #         labelcell_number2d == sortedcell_number1d[icell]
+            #     )
+            #     # Get one of the dimensions from the 2D indices to count the size
+            #     nsortedcellindices = len(sortedcell_indices[1])
+            #     # Check if the size matches the sorted cell size
+            #     if nsortedcellindices == sortedcell_npix[icell]:
+            #         # Renumber the cell in 2D
+            #         cellstep += 1
+            #         sortedlabelcell_number2d[sortedcell_indices] = np.copy(cellstep)
 
         else:
             # Return an empty array
@@ -117,6 +186,7 @@ def sort_renumber2vars(
     labelcell_number2d,
     labelcell2_number2d,
     min_cellpix,
+    grid_area=None,
 ):
     """
     Sorts 2D labeled cells by size, and removes cells smaller than min_cellpix.
@@ -128,7 +198,12 @@ def sort_renumber2vars(
         labelcell2_number2d: np.ndarray()
             Labeled cell number array2 in 2D.
         min_cellpix: float
-            Minimum number of pixel to count as a cell.
+            Minimum number of pixels to count as a cell.
+            When grid_area is provided, this is the minimum area threshold
+            (in the same units as grid_area, e.g., km^2).
+        grid_area: np.ndarray, optional
+            2D array of grid cell areas (e.g., km^2). When provided,
+            min_cellpix is treated as an area threshold instead of pixel count.
 
     Returns:
         sortedlabelcell_number2d: np.ndarray(int)
@@ -148,15 +223,62 @@ def sort_renumber2vars(
 
     # Check if there is any cells identified
     if nlabelcells > 0:
+        nlabelcells = int(nlabelcells)
 
+        # Integer, NaN/negative-safe working copies for the bincount/lookup-
+        # table operations below (see _labels_as_int's docstring). Both
+        # variables need this: var1 for counting/filtering, var2 solely so
+        # it can be indexed through the same lookup table below.
+        #
+        # This mirrors the identical fix already applied to sort_renumber
+        # above - same O(n_labels x domain_size) full-domain-rescan pattern
+        # (once per label to count, once more per surviving cell to
+        # renumber - here doubled, since renumbering scans both var1 and
+        # var2), confirmed via profiling to dominate runtime once
+        # sort_renumber's own instance of this pattern was fixed and this
+        # became the next bottleneck in the same linkpf-enabled code path
+        # (1301 labels on a real 1200x3600 global IMERG frame).
+        v1_int = _labels_as_int(labelcell_number2d)
+        v2_int = _labels_as_int(labelcell2_number2d)
+
+        # Count pixels (or, if grid_area is given, total area) per label of
+        # var1 in a single pass, instead of one np.count_nonzero(... ==
+        # ilabelcell) (or np.sum(grid_area[...]) for the area path) scan of
+        # the *entire* domain per label. var2 is never separately filtered -
+        # it is only ever renumbered using var1's surviving labels (see the
+        # LUT step below) - so only var1 needs counting here. Value-indexed
+        # (bincount's bin index *is* the label value), so a gap in label
+        # numbering can't misalign it - see sort_renumber's own comment
+        # above for why the np.unique-based fast path tried here before (and
+        # reverted; comment preserved below) got this wrong.
+        npix_by_label = np.bincount(v1_int.ravel(), minlength=nlabelcells + 1)
+        if grid_area is None:
+            # If cell npix > min size threshold
+            keep = npix_by_label[1:nlabelcells + 1] > min_cellpix
+        else:
+            # If grid_area is supplied, sum grid area for each cell the same
+            # value-indexed way, via bincount's weights.
+            area_by_label = np.bincount(
+                v1_int.ravel(), weights=grid_area.ravel(),
+                minlength=nlabelcells + 1,
+            )
+            # If cell area > min size threshold
+            keep = area_by_label[1:nlabelcells + 1] > min_cellpix
         labelcell_npix = np.full(nlabelcells, -999, dtype=int)
-        # Loop over each labeled cell
-        for ilabelcell in range(1, nlabelcells + 1):
-            # Count number of pixels for the cell
-            ilabelcell_npix = np.count_nonzero(labelcell_number2d == ilabelcell)
-            # Check if cell satisfies size threshold
-            if ilabelcell_npix > min_cellpix:
-                labelcell_npix[ilabelcell - 1] = ilabelcell_npix
+        labelcell_npix[keep] = npix_by_label[1:nlabelcells + 1][keep]
+
+        # # Original per-label loop, replaced by the value-indexed bincount
+        # # approach above (equivalence covered by
+        # # tests/test_sort_renumber2vars_equivalence.py):
+        # for ilabelcell in range(1, nlabelcells + 1):
+        #     ilabelcell_npix = np.count_nonzero(labelcell_number2d == ilabelcell)
+        #     if grid_area is None:
+        #         if ilabelcell_npix > min_cellpix:
+        #             labelcell_npix[ilabelcell - 1] = ilabelcell_npix
+        #     else:
+        #         ilabelcell_area = np.sum(grid_area[labelcell_number2d == ilabelcell])
+        #         if ilabelcell_area > min_cellpix:
+        #             labelcell_npix[ilabelcell - 1] = ilabelcell_npix
 
         # # This faster approach does not work
         # # Because when labelcell_number2d is not sequentially numbered (e.g., when some cells are removed)
@@ -168,7 +290,7 @@ def sort_renumber2vars(
         # labelcell_npix2[(labelcell_npix2 <= min_cellpix)] = -999
 
         # Check if any of the cells passes the size threshold test
-        ivalidcells = np.array(np.where(labelcell_npix > 0))[0, :]
+        ivalidcells = np.where(labelcell_npix > 0)[0]
         ncells = len(ivalidcells)
 
         if ncells > 0:
@@ -185,25 +307,51 @@ def sort_renumber2vars(
             sortedcell_npix = np.copy(labelcell_npix[order])
             sortedcell_number1d = np.copy(labelcell_number1d[order])
 
-            # Loop over the 2D cell number to re-number them by size
-            cellstep = 0
-            for icell in range(0, ncells):
-                # Find 2D indices that match the cell number
-                # Use the same sorted index to label labelcell2_number2d
-                sortedcell_indices = np.where(
-                    labelcell_number2d == sortedcell_number1d[icell]
-                )
-                sortedcell2_indices = np.where(
-                    labelcell2_number2d == sortedcell_number1d[icell]
-                )
-                # Get one of the dimensions from the 2D indices to count the size
-                nsortedcellindices = len(sortedcell_indices[1])
-                # Check if the size matches the sorted cell size
-                if nsortedcellindices == sortedcell_npix[icell]:
-                    # Renumber the cell in 2D
-                    cellstep += 1
-                    sortedlabelcell_number2d[sortedcell_indices] = np.copy(cellstep)
-                    sortedlabelcell2_number2d[sortedcell2_indices] = np.copy(cellstep)
+            # Renumber both 2D label arrays by size via a single shared
+            # lookup-table pass, instead of two np.where(... == label)
+            # full-domain scans per surviving cell (one per variable) - the
+            # second O(n_labels x domain_size) cost in this function (same
+            # LUT-densify pattern as sort_renumber above, and as Bug B in
+            # label_and_grow_features.py's PBC-crop path).
+            #
+            # var1 and var2 are matched by label *value*, not spatial
+            # overlap - this reproduces the original loop exactly, which
+            # looked up sortedcell_number1d[icell] (a value from var1) in
+            # *both* arrays. That is correct because callers (link_pf_tb)
+            # keep both arrays in the same value space by construction.
+            #
+            # The LUT is sized to cover whichever of var1's or var2's max
+            # label value is larger: var2 can carry label values above
+            # var1's max (link_pf_tb renumbers each array somewhat
+            # independently), and such values must resolve through the LUT
+            # to 0 (background), exactly as they did in the original loop,
+            # which never matched them to any sortedcell_number1d[icell]
+            # either.
+            lut_size = max(nlabelcells, int(v2_int.max(initial=0))) + 1
+            lut = np.zeros(lut_size, dtype=int)
+            lut[sortedcell_number1d] = np.arange(1, ncells + 1)
+            sortedlabelcell_number2d = lut[v1_int]
+            sortedlabelcell2_number2d = lut[v2_int]
+
+            # # Original per-cell loop, replaced by the LUT above:
+            # cellstep = 0
+            # for icell in range(0, ncells):
+            #     # Find 2D indices that match the cell number
+            #     # Use the same sorted index to label labelcell2_number2d
+            #     sortedcell_indices = np.where(
+            #         labelcell_number2d == sortedcell_number1d[icell]
+            #     )
+            #     sortedcell2_indices = np.where(
+            #         labelcell2_number2d == sortedcell_number1d[icell]
+            #     )
+            #     # Get one of the dimensions from the 2D indices to count the size
+            #     nsortedcellindices = len(sortedcell_indices[1])
+            #     # Check if the size matches the sorted cell size
+            #     if nsortedcellindices == sortedcell_npix[icell]:
+            #         # Renumber the cell in 2D
+            #         cellstep += 1
+            #         sortedlabelcell_number2d[sortedcell_indices] = np.copy(cellstep)
+            #         sortedlabelcell2_number2d[sortedcell2_indices] = np.copy(cellstep)
 
         else:
             # Return an empty array
@@ -268,7 +416,10 @@ def link_pf_tb(
         pf_cloud_mask = np.zeros(tb.shape, dtype=int)
 
         # Loop over each PF
-        for ipf in range(1, npf):
+        # Note: npf is the largest PF label (1-indexed after sort_renumber), so the
+        # loop must include ipf == npf or the smallest surviving PF is silently
+        # skipped every frame.
+        for ipf in range(1, npf + 1):
 
             # Find pixel index for this PF
             pfidx = np.where(pf_number == ipf)
@@ -560,27 +711,83 @@ def calc_extension(size, ext_frac):
     """
     return int(size * ext_frac)
 
+class _LazyLabelPositions(dict):
+    """
+    dict subclass that computes np.where(segments == label) lazily, on the
+    first access of each label, instead of eagerly for every unique label
+    up front.
+
+    adjust_axis (the only caller of cache_label_positions) only ever looks
+    up a small subset of a labeled array's full label set: the handful of
+    labels straddling a PBC seam, plus whichever labels happen to appear in
+    the single row/column being examined at each step of its
+    boundary-refinement search. The original cache_label_positions computed
+    np.where(segments == label) for *every* label up front regardless -
+    O(n_labels x domain_size), profiled directly as the dominant cost
+    (~77% of total runtime) once sort_renumber's identical pattern was
+    fixed. Since dict's __getitem__ calls __missing__ exactly once per
+    absent key and then stores whatever it returns, every label that *is*
+    looked up here gets the exact same np.where(...) value as the eager
+    version would have computed (verified in
+    tests/test_cache_label_positions_equivalence.py); labels that are never
+    looked up simply never get computed, which is the entire point.
+    """
+
+    def __init__(self, segments):
+        """
+        A lazy map of label -> pixel positions of a labeled array.
+
+        Args:
+            segments: numpy array of int
+                Labeled array (0 = background).
+        """
+        super().__init__()
+        self._segments = segments
+
+    def __missing__(self, label):
+        """
+        The positions of a label that is asked for the first time (dict stores the result).
+
+        Args:
+            label: int
+                Label (0, the background, is never computed: KeyError).
+
+        Returns:
+            positions: tuple of numpy arrays
+                np.where(segments == label).
+
+        Raises:
+            KeyError: label 0.
+        """
+        if label == 0:
+            # Original never populated background at all (explicit `if
+            # label != 0` guard) - preserve that as a KeyError, not a
+            # silently-computed background mask, since it's never actually
+            # looked up in practice (both call sites filter 0 out first)
+            # and computing it would be its own O(domain_size) surprise.
+            raise KeyError(0)
+        value = np.where(self._segments == label)
+        self[label] = value
+        return value
+
+
 def cache_label_positions(segments):
     """
-    Cache the positions of labels in segments (features).
-    
+    Cache the positions of labels in segments (features), computed lazily
+    per label on first access (see _LazyLabelPositions) rather than eagerly
+    for every label up front.
+
     Args:
         segments: np.array
-            A 2D array where each element represents a label assigned to a segment 
+            A 2D array where each element represents a label assigned to a segment
             (feature). The background is assumed to be represented by 0.
 
     Returns:
-        label_positions_cache: dict
-            A dictionary mapping each label (non-zero) to a tuple of arrays containing 
-            the indices where the label occurs.
+        label_positions_cache: dict-like
+            Maps each label (non-zero) to a tuple of arrays containing the
+            indices where the label occurs - populated on demand.
     """
-    label_positions_cache = {}
-    unique_labels = np.unique(segments)
-    for label in unique_labels:
-        if label != 0:  # Ignore background
-            label_positions = np.where(segments == label)
-            label_positions_cache[label] = label_positions
-    return label_positions_cache
+    return _LazyLabelPositions(segments)
 
 def adjust_axis(segments, axis, original_shape, ext_frac, config):
     """
@@ -608,13 +815,14 @@ def adjust_axis(segments, axis, original_shape, ext_frac, config):
 
     """
     logger = logging.getLogger(__name__)
-    pixel_radius = config.get('pixel_radius')
+    pixel_area = get_pixel_area(config)
+    pixel_length = get_mean_pixel_length(pixel_area)
     area_thresh = config.get('area_thresh')
     # Calculate feature width threshold (in pixels) proportional to minimum area of objects defined in config
     # If there are objects with width > width_thresh, the algorithm will keep searching to refine the position to crop
     # until it reaches the edge of the extended domain.
     size_factor = 3     # adjustable multiplier factor
-    width_thresh = size_factor * int(2 * np.sqrt(area_thresh / np.pi) / pixel_radius)
+    width_thresh = size_factor * int(2 * np.sqrt(area_thresh / np.pi) / pixel_length)
     ext_size = calc_extension(original_shape[axis], ext_frac)
     adjusted = False
     label_positions_cache = cache_label_positions(segments)
@@ -634,12 +842,24 @@ def adjust_axis(segments, axis, original_shape, ext_frac, config):
         for label in shared_labels:
             # Verify if the label spans the middle slice in Y direction
             if np.all(middle_slice == label):
-                logger.warning(f"Full-domain spanning feature detected in axis {axis} with label {label}.")
+                # No meaningful seam position exists to refine toward for a label
+                # that already covers the entire (unpadded) domain along this axis -
+                # e.g. a fully clear/cloud-free frame, where a pixel-classification
+                # map's "clear" category trivially spans everything. Skip this label
+                # and leave `adjusted` (and thus min_pos/dx/dy below) untouched; if
+                # every shared label hits this branch, the block below is skipped
+                # entirely and the caller (call_adjust_axis) falls back to its
+                # standard, unrefined crop - the same fallback already used when
+                # there are no shared labels at all.
+                logger.warning(
+                    f"Full-domain spanning feature detected in axis {axis} with "
+                    f"label {label}; skipping refinement for this label."
+                )
                 continue
             adjusted = True
             # Start with initial min_pos for the label
             min_pos = np.min(label_positions_cache[label][axis])
-            
+
             # Iteratively refine min_pos using cache
             while True:
                 # Find all labels at the current min_pos slice
@@ -647,7 +867,7 @@ def adjust_axis(segments, axis, original_shape, ext_frac, config):
                 non_zero_labels = current_labels[current_labels != 0]
                 unique_labels, unique_npix = np.unique(non_zero_labels, return_counts=True)
                 max_unique_npix = np.max(unique_npix)
-                # If position includes multiple labels and the largest width > width_thresh, 
+                # If position includes multiple labels and the largest width > width_thresh,
                 # keep searching to refine min_pos
                 if (unique_labels.size > 1) and (max_unique_npix > width_thresh):
                     min_positions = [np.min(label_positions_cache[ul][axis]) for ul in unique_labels]
@@ -657,16 +877,24 @@ def adjust_axis(segments, axis, original_shape, ext_frac, config):
                     min_pos = new_min_pos
                 else:
                     break
-        # Calculate cropping and rolling adjustments
-        if axis == 1:
-            dx = ext_size - min_pos
-            segments = segments[:, min_pos:ext_size + original_shape[1] - dx]
-            segments = np.roll(segments, shift=-dx, axis=1)
-        elif axis == 0:
-            dy = ext_size - min_pos
-            segments = segments[min_pos:ext_size + original_shape[0] - dy, :]
-            segments = np.roll(segments, shift=-dy, axis=0)
-        
+        # Calculate cropping and rolling adjustments - only if at least one label
+        # actually produced a min_pos above (min_pos/dx/dy are otherwise undefined,
+        # e.g. when every shared label was full-domain spanning and hit `continue`).
+        if adjusted:
+            if axis == 1:
+                dx = ext_size - min_pos
+                segments = segments[:, min_pos:ext_size + original_shape[1] - dx]
+                segments = np.roll(segments, shift=-dx, axis=1)
+            elif axis == 0:
+                dy = ext_size - min_pos
+                segments = segments[min_pos:ext_size + original_shape[0] - dy, :]
+                segments = np.roll(segments, shift=-dy, axis=0)
+        else:
+            logger.debug(
+                f"All shared labels in axis {axis} are full-domain spanning; "
+                f"skipping crop refinement (falls back to the standard crop in "
+                f"call_adjust_axis)."
+            )
     else:
         logger.debug(f"No shared labels found in axis {axis}.")
     return segments, adjusted
@@ -773,6 +1001,81 @@ def circular_mean(values, domain_min, domain_max):
     # Ensure the mean value stays within the original domain
     return (mean_value - domain_min) % domain_range + domain_min
 
+def periodic_domain_size(domain_min, domain_max, n):
+    """
+    Period of a regular periodic axis: the number of cells times the cell size.
+
+    The first and the last cell centre are one cell less than a period apart (-179.95 and 179.95 for the 0.1 degree global grid: 359.9, the
+    period is 360).
+
+    Args:
+        domain_min, domain_max: float
+            Smallest and largest cell centre of the axis.
+        n: int
+            Number of cells of the axis.
+
+    Returns:
+        period: float
+            (domain_max - domain_min) * n / (n - 1); domain_max - domain_min for an axis of one cell.
+    """
+    size = float(domain_max) - float(domain_min)
+    return size * n / (n - 1) if n > 1 else size
+
+
+def anchor_to_reference(values, reference, period):
+    """
+    Move positions on a periodic axis by whole periods, so that each is within half a period of its reference position.
+
+    Every value is moved on its own: there is no accumulated offset, a gap in a series has no effect, and the convention of the axis
+    (0 to 360, -180 to 180, a small idealized domain) does not matter. A value that is already on the side of its reference is returned
+    bit for bit.
+
+    Args:
+        values: np.array
+            Positions (NaN: no position, stays NaN).
+        reference: np.array
+            Reference positions, broadcastable to values (NaN: the value is not moved).
+        period: float
+            Period of the axis (periodic_domain_size).
+
+    Returns:
+        anchored: np.array
+            Same shape and dtype as values.
+    """
+    values = np.asarray(values)
+    shift = np.round((np.asarray(reference, dtype=np.float64) - values.astype(np.float64)) / period)
+    shift = np.where(np.isfinite(shift), shift, 0.0)
+    return np.where(shift != 0, values.astype(np.float64) + shift * period, values).astype(values.dtype)
+
+
+def fill_reference_gaps(reference, offsets):
+    """
+    Fill the missing reference positions of each track with the last valid one before them (the first valid one at the start of the track).
+
+    Args:
+        reference: np.array, shape [entries]
+            Reference positions of all the tracks, one track after the other (NaN: missing).
+        offsets: np.array of int, shape [tracks + 1]
+            Entries of track i are offsets[i]:offsets[i + 1].
+
+    Returns:
+        filled: np.array of float64, shape [entries]
+            A track without any valid position keeps its NaN.
+    """
+    filled = np.array(reference, dtype=np.float64)
+    missing = np.flatnonzero(~np.isfinite(filled))
+    # Loop over the tracks that have a missing position
+    for itrack in np.unique(np.searchsorted(offsets, missing, side="right") - 1):
+        sl = slice(offsets[itrack], offsets[itrack + 1])
+        series = filled[sl]
+        valid = np.flatnonzero(np.isfinite(series))
+        if len(valid) == 0:
+            continue
+        # The last valid index at or before each time; before the first valid one: the first
+        last = valid[np.maximum(np.searchsorted(valid, np.arange(len(series)), side="right") - 1, 0)]
+        filled[sl] = series[last]
+    return filled
+
 #-----------------------------------------------------------------------
 def get_cloud_boundary(icloudlocationx, icloudlocationy, xdim, ydim):
     """
@@ -871,7 +1174,7 @@ def find_max_indices_to_roll(mask_map, xdim, ydim):
     return (shift_x_right, shift_y_top)
 
 #-----------------------------------------------------------------------
-def subset_roll_map(data_array, shift_x_right, shift_y_top, xdim, ydim, fillval=0):
+def subset_roll_map(data_array, shift_x_right, shift_y_top, xdim, ydim, fillval=0, ref_array=None):
     """
     Subset and roll the data array to avoid periodic boundary condition.
 
@@ -888,6 +1191,11 @@ def subset_roll_map(data_array, shift_x_right, shift_y_top, xdim, ydim, fillval=
             y dimension of domain.
         fillval: float, default=0
             Fill value in data_array to exclude.
+        ref_array: numpy array or None, default=None
+            Optional reference 2D array used to determine the crop boundary after
+            rolling, instead of data_array. Useful when data_array has no NaN/zero
+            values (e.g. pixel_area) and cannot self-identify its valid extent.
+            When provided, ref_array must have the same shape as data_array.
 
     Returns:
         out_data_array: numpy array
@@ -899,8 +1207,16 @@ def subset_roll_map(data_array, shift_x_right, shift_y_top, xdim, ydim, fillval=
     data_array_rolled = np.roll(
         data_array, shift=(np.abs(shift_y_top), np.abs(shift_x_right)), axis=(0,1),
     )
-    # Find valid values
-    _y, _x = np.where((~np.isnan(data_array_rolled)) & (data_array_rolled != fillval))
+    # Find valid values — use ref_array to determine crop boundary if provided.
+    # This handles arrays (e.g., pixel_area) that contain no NaN/zero values
+    # and cannot self-identify their valid extent after rolling, for any PBC direction.
+    if ref_array is not None:
+        ref_rolled = np.roll(
+            ref_array, shift=(np.abs(shift_y_top), np.abs(shift_x_right)), axis=(0, 1),
+        )
+        _y, _x = np.where((~np.isnan(ref_rolled)) & (ref_rolled != fillval))
+    else:
+        _y, _x = np.where((~np.isnan(data_array_rolled)) & (data_array_rolled != fillval))
     # Get data boundary
     _maxx, _maxy, _minx, _miny = get_cloud_boundary(_x, _y, xdim, ydim)
     # Subset data array

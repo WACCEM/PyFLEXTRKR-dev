@@ -47,6 +47,7 @@ landmask_varname: 'landseamask'
 
 # Specific to GPM Tb+IMERG combined dataset
 pixel_radius:  10.0  # [km] Spatial resolution of the input data
+area_method: 'latlon'  # 'fixed' (default) or 'latlon' for latitude-dependent grid cell area
 datatimeresolution: 1.0  # [hour] Temporal resolution of the input data
 # Variable names in the input data
 tb_varname: 'Tb'
@@ -89,6 +90,8 @@ timegap: 3.1  # [hour] If missing data duration longer than this, tracking resta
 nmaxlinks: 10  # Maximum number of clouds that any single cloud can be linked to
 maxnclouds: 10  # Maximum number of clouds in one snapshot
 duration_range: [2, 100] # A vector [minlength,maxlength] to specify the duration range for the tracks
+duration_range_auto_update: True  # Auto-expand max_trackduration if data exceeds duration_range max
+duration_range_round_base: 10     # Round up to nearest multiple of this value when auto-updating
 # Flag to remove short-lived tracks [< min(duration_range)] that are not mergers/splits with other tracks
 # 0:keep all tracks; 1:remove short tracks
 remove_shorttracks: 1
@@ -119,7 +122,7 @@ nmaxcore: 20  # Maximum number of convective cores that can be within a cloud fe
 pcp_thresh:  1.0  # Pixels with hourly precipitation larger than this will be labeled with track number
 heavy_rainrate_thresh:  10.0  # [mm/hr] Heavy rain rate threshold
 mcs_min_rainvol_thresh: 20000   #  [km^2 mm/h] Min rain volumne threshold
-mcs_volrain_durationthresh: 1.0   # [hour] Min volume rain threshold
+mcs_volrain_duration_thresh: 1.0   # [hour] Min volume rain threshold
 
 # MCS PF parameter coefficients [intercept, slope]
 # These parameters are derived with pf_rr_thres:  2 mm/h

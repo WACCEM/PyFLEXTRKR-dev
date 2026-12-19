@@ -10,10 +10,10 @@ from astropy.convolution import Box2DKernel, convolve
 from pyflextrkr import netcdf_io as net
 from pyflextrkr.ftfunctions import olr_to_tb
 from pyflextrkr.futyan3 import futyan3
-from pyflextrkr.label_and_grow_cold_clouds import label_and_grow_cold_clouds
+from pyflextrkr.label_and_grow_features import label_and_grow_features
 from pyflextrkr.ftfunctions import sort_renumber, sort_renumber2vars, link_pf_tb, pad_and_extend, call_adjust_axis 
 from pyflextrkr.sl3d_func import run_sl3d
-from pyflextrkr.ft_utilities import get_timestamp_from_filename_single
+from pyflextrkr.ft_utilities import get_timestamp_from_filename_single, get_pixel_area
 
 def idclouds_tbpf(
     input_data,
@@ -68,6 +68,7 @@ def idclouds_tbpf(
     cloudidmethod = config['cloudidmethod']
     pixel_radius = config['pixel_radius']
     area_thresh = config['area_thresh']
+    area_method = config.get('area_method', 'fixed')
     mincoldcorepix = config['mincoldcorepix']
     smoothwindowdimensions = config['smoothwindowdimensions']
     warmanvilexpansion = config['warmanvilexpansion']
@@ -120,19 +121,17 @@ def idclouds_tbpf(
         # Note this would change the calendar type of the original time coordinate
         time_coord = input_data[time_coordname]
         time_pd = pd.to_datetime(time_coord.dt.strftime("%Y-%m-%dT%H:%M:%S").item())
+        # Drop lat/lon coordinates from input_data to avoid conflicts during isel
+        input_data_dropped = input_data.drop_vars([y_coordname, x_coordname], errors='ignore')
         # Remap DataSet to lat/lon grid, expand time dimension so it has dimensions [time, y, x]
-        rawdata = input_data.isel(cell=pix).expand_dims({time_dimname:[time_pd]})
-
-        # # Remap variables, expand time dimension so the variable has dimensions [time, y, x]
-        # olr = input_data[olr_varname].isel(cell=pix).expand_dims({time_dimname:[time_pd]})
-        # pcp = input_data[pcp_varname].isel(cell=pix).expand_dims({time_dimname:[time_pd]})
-        # # Combine DataArrays into a single Dataset
-        # rawdata = xr.Dataset({olr_varname: olr, pcp_varname: pcp})
+        rawdata = input_data_dropped.isel(cell=pix).expand_dims({time_dimname:[time_pd]})
 
     # NetCDF format
     elif input_format.lower() == "netcdf":
         # Read in data
-        rawdata = xr.open_dataset(input_data)
+        # decode_timedelta=False suppresses FutureWarning for variables whose
+        # units attribute looks timedelta-like (e.g. 'base_time' with units='seconds')
+        rawdata = xr.open_dataset(input_data, decode_timedelta=False)
 
         # Get dimension names from the file
         dims_file = []
@@ -224,6 +223,9 @@ def idclouds_tbpf(
         in_lat = lat
     ##############################################################################
 
+    # Get pixel area (scalar for fixed, 2D array for latlon)
+    pixel_area = get_pixel_area(config)
+
     # Convert OLR to Tb if olr2tb flag is set
     if olr2tb is True:
         olr = rawdata[olr_varname].values
@@ -295,7 +297,7 @@ def idclouds_tbpf(
                     ######################################################
                     # Call idclouds subroutine
                     if cloudidmethod == "label_grow":
-                        clouddata = label_and_grow_cold_clouds(
+                        clouddata = label_and_grow_features(
                             out_ir,
                             pixel_radius,
                             cloudtb_threshs,
@@ -303,7 +305,10 @@ def idclouds_tbpf(
                             mincoldcorepix,
                             smoothwindowdimensions,
                             warmanvilexpansion,
-                            config
+                            config,
+                            pixel_area=pixel_area,
+                            core_operator=config.get('core_operator', 'lt'),
+                            growth_method=config.get('growth_method', 'bfs'),
                         )
                     elif cloudidmethod == "futyan3":
                         clouddata = futyan3(
@@ -312,6 +317,7 @@ def idclouds_tbpf(
                             cloudtb_threshs,
                             area_thresh,
                             warmanvilexpansion,
+                            pixel_area=pixel_area,
                         )
                     else:
                         logger.critical(f"ERROR: Unknown cloudidmethod: {cloudidmethod}")
@@ -321,15 +327,15 @@ def idclouds_tbpf(
 
                     ######################################################
                     # Separate output into the separate variables
-                    final_nclouds = np.array([clouddata["final_nclouds"]])
-                    # final_ncorepix = clouddata["final_ncorepix"] not used
-                    # final_ncoldpix = clouddata["final_ncoldpix"] not used
-                    final_ncorecoldpix = clouddata["final_ncorecoldpix"]
-                    # final_nwarmpix = clouddata["final_nwarmpix"] not used
-                    final_cloudtype = np.array([clouddata["final_cloudtype"]])
-                    final_cloudnumber = np.array([clouddata["final_cloudnumber"]])
+                    final_nclouds = int(clouddata["final_nFeature"])
+                    # final_Core_npix = clouddata["final_Core_npix"] not used
+                    # final_Secondary_npix = clouddata["final_Secondary_npix"] not used
+                    final_ncorecoldpix = clouddata["final_CoreSecondary_npix"]
+                    # final_Tertiary_npix = clouddata["final_Tertiary_npix"] not used
+                    final_cloudtype = np.array([clouddata["final_Feature_Type"]])
+                    final_cloudnumber = np.array([clouddata["final_Feature_Number"]])
                     final_convcold_cloudnumber = np.array(
-                        [clouddata["final_convcold_cloudnumber"]]
+                        [clouddata["final_CoreSecondary_Number"]]
                     )
 
                     # Option to linkpf
@@ -391,13 +397,17 @@ def idclouds_tbpf(
                                 # )
                                 pf_number, npf = label(pcp_s >= pf_dbz_thresh)
 
-                            # Convert PF area threshold to number of pixels
-                            min_npix = np.ceil(
-                                pf_link_area_thresh / (pixel_radius ** 2)
-                            ).astype(int)
-
                             # Sort and renumber PFs, and remove small PFs
-                            pf_number, pf_npix = sort_renumber(pf_number, min_npix)
+                            if area_method == "latlon":
+                                pf_number, pf_npix = sort_renumber(
+                                    pf_number, pf_link_area_thresh, grid_area=pixel_area,
+                                )
+                            else:
+                                # Convert PF area threshold to number of pixels
+                                min_npix = np.ceil(
+                                    pf_link_area_thresh / (pixel_radius ** 2)
+                                ).astype(int)
+                                pf_number, pf_npix = sort_renumber(pf_number, min_npix)
 
                             # Call function to link clouds with PFs
                             pf_convcold_cloudnumber, pf_cloudnumber = link_pf_tb(
@@ -410,15 +420,27 @@ def idclouds_tbpf(
 
                             # Sort and renumber the linkpf clouds
                             # (removes small clouds after renumbering)
-                            (
-                                pf_convcold_cloudnumber_sorted,
-                                pf_cloudnumber_sorted,
-                                npix_convcold_linkpf,
-                            ) = sort_renumber2vars(
-                                pf_convcold_cloudnumber,
-                                pf_cloudnumber,
-                                area_thresh / pixel_radius ** 2,
-                            )
+                            if area_method == "latlon":
+                                (
+                                    pf_convcold_cloudnumber_sorted,
+                                    pf_cloudnumber_sorted,
+                                    npix_convcold_linkpf,
+                                ) = sort_renumber2vars(
+                                    pf_convcold_cloudnumber,
+                                    pf_cloudnumber,
+                                    area_thresh,
+                                    grid_area=pixel_area,
+                                )
+                            else:
+                                (
+                                    pf_convcold_cloudnumber_sorted,
+                                    pf_cloudnumber_sorted,
+                                    npix_convcold_linkpf,
+                                ) = sort_renumber2vars(
+                                    pf_convcold_cloudnumber,
+                                    pf_cloudnumber,
+                                    area_thresh / pixel_radius ** 2,
+                                )
                             # Get number of clouds from the sorted linkpf clouds
                             nclouds_linkpf = np.nanmax(
                                 pf_convcold_cloudnumber_sorted
@@ -437,7 +459,7 @@ def idclouds_tbpf(
                             final_convcold_cloudnumber = np.expand_dims(
                                 pf_convcold_cloudnumber_sorted, axis=0
                             )
-                            final_nclouds = np.array([nclouds_linkpf], dtype=int)
+                            final_nclouds = int(np.squeeze(nclouds_linkpf))
                             final_pf_number = np.expand_dims(pf_number, axis=0)
                             final_ncorecoldpix = npix_convcold_linkpf
                             if pcp.ndim == 2:

@@ -57,12 +57,17 @@ def identifymcs_tb(config):
     statistics_file = f"{stats_path}{trackstats_sparse_filebase}{startdate}_{enddate}.nc"
     logger.debug(statistics_file)
 
-    # Load sparse tracks statistics file and convert to sparse arrays
+    # Load sparse tracks statistics file and convert to sparse arrays.
+    # max_trackduration is returned as 4th value (derived from the file) so
+    # that files written with duration_range_auto_update are handled correctly.
     ds_1d, \
     sparse_attrs_dict, \
-    sparse_dict = load_sparse_trackstats(max_trackduration, statistics_file,
-                                         times_idx_varname, tracks_dimname,
-                                         tracks_idx_varname)
+    sparse_dict, \
+    max_trackduration = load_sparse_trackstats(max_trackduration, statistics_file,
+                                               times_idx_varname, tracks_dimname,
+                                               tracks_idx_varname,
+                                               duration_range_auto_update=config.get("duration_range_auto_update", False),
+                                               duration_range_round_base=config.get("duration_range_round_base", 10))
 
     # Get necessary variables
     ntracks_all = ds_1d.sizes[tracks_dimname]
@@ -324,6 +329,9 @@ def identifymcs_tb(config):
     encoding = {var: comp for var in dsout.data_vars}
 
     # Write to netcdf file
+    # Touch output file so HDF5 1.14.x H5Fis_accessible() probe does not
+    # fail with ENOENT and emit spurious diagnostics to stderr
+    open(statistics_outfile, 'ab').close()
     dsout.to_netcdf(path=statistics_outfile, mode="w",
                     format="NETCDF4", unlimited_dims=tracks_dimname, encoding=encoding)
     logger.info(f"{statistics_outfile}")

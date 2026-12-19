@@ -3,14 +3,15 @@ import xarray as xr
 from netCDF4 import chartostring
 from scipy.sparse import csr_matrix
 import os
+import shutil
 import sys
 import time
 import copy
 import gc
 import logging
 import dask
-from dask.distributed import wait
 from pyflextrkr.trackstats_func import calc_stats_singlefile, adjust_mergesplit_numbers, get_track_startend_status
+from pyflextrkr.ft_utilities import get_pixel_area, get_mean_pixel_length
 
 def trackstats_driver(config):
     """
@@ -39,12 +40,17 @@ def trackstats_driver(config):
     tracking_outpath = config["tracking_outpath"]
     stats_path = config["stats_outpath"]
     duration_range = config["duration_range"]
+    duration_range_auto_update = config.get("duration_range_auto_update", False)
+    duration_range_round_base  = config.get("duration_range_round_base", 10)
     run_parallel = config["run_parallel"]
     fillval = config["fillval"]
     tracks_dimname = config["tracks_dimname"]
     times_dimname = config["times_dimname"]
     remove_shorttracks = config["remove_shorttracks"]
     trackstats_dense_netcdf = config["trackstats_dense_netcdf"]
+    stats_format = config.get("stats_format", "dense")
+    if stats_format not in ("dense", "rows"):
+        raise ValueError(f"stats_format must be 'dense' or 'rows', not {stats_format!r}")
     feature_type = config.get("feature_type", None)
     fillval_f = np.nan
 
@@ -55,6 +61,7 @@ def trackstats_driver(config):
 
     # Set output filename
     trackstats_outfile = f"{stats_path}{trackstats_filebase}{startdate}_{enddate}.nc"
+    trackstats_rows_outfolder = f"{stats_path}{trackstats_filebase}{startdate}_{enddate}.rows"
     trackstats_sparse_outfile = f"{stats_path}{trackstats_sparse_filebase}{startdate}_{enddate}.nc"
 
     # Load track data
@@ -144,6 +151,7 @@ def trackstats_driver(config):
 
         # Trigger dask computation
         final_result = dask.compute(*results)
+        from dask.distributed import wait       # only the parallel mode needs the `distributed` package (the CI environment has none)
         wait(final_result)
 
     else:
@@ -152,21 +160,31 @@ def trackstats_driver(config):
 
     #########################################################################################
     # Create arrays to store output
+    logger.info(f"trackstats: per-file statistics of {nfiles} files done in {(time.time() - t0_files) / 60.0:.2f} min")
     logger.debug("Collecting track statistics")
+    t0_collect = time.time()
 
     max_trackduration = int(max(duration_range))
-    numtracks = int(numtracks)
+    numtracks = int(numtracks.item())
 
     # Make a variable list and get attributes from one of the returned dictionaries
-    # Loop over each return results till one that is not None
+    # Loop over each return results till one that is not None. A file without tracks returns the tuple (None, None), so the
+    # dictionary (first entry) is tested: a first frame without features used to fail here although later frames had tracks.
     counter = 0
+    var_names = None
     while counter < nfiles:
-        if final_result[counter] is not None:
+        if final_result[counter] is not None and final_result[counter][0] is not None:
             var_names = list(final_result[counter][0].keys())
             # Get variable attributes
             var_attrs = final_result[counter][1]
             break
         counter += 1
+    if var_names is None:
+        # No file has a tracked feature (a period or a small domain without features): nothing to collect. Write an empty
+        # sparse file (zero tracks) so that the files of the later steps exist and the run ends cleanly instead of failing here.
+        logger.warning(f"trackstats: none of the {nfiles} files has a tracked feature, writing an empty trackstats file")
+        write_empty_trackstats_sparse(config, trackstats_sparse_outfile)
+        return trackstats_outfile
     # Drop variables from the list
     var_names.remove("uniquetracknumbers")
     var_names.remove("numtracks")
@@ -191,15 +209,18 @@ def trackstats_driver(config):
                      "track_status",
                      "track_interruptions",
                      "merge_tracknumbers",
-                     "split_tracknumbers"]
+                     "split_tracknumbers",
+                     "ncells"]
     # Loop over variable list to create the dictionary entry
     for ivar in var_names:
         out_dict[ivar] = np.array([])
         out_dict_attrs[ivar] = var_attrs[ivar]
 
-    # Initialize row/col indices arrays
-    row_idx = np.array([])
-    col_idx = np.array([])
+    # Per-file pieces of the variables and of the row/col indices: concatenated once after the loop (concatenating onto the
+    # growing arrays at every file copies everything again each time: 6 s for 1,189 files, 5.6 min for a month and 13 h for a
+    # year of 105,000 files). The empty float array in front gives the same dtype as the file-by-file concatenation did.
+    pieces = {ivar: [] for ivar in var_names}
+    row_pieces, col_pieces = [], []
 
     # Collect results
     for nf in range(0, nfiles):
@@ -218,33 +239,61 @@ def trackstats_driver(config):
                     out_dict["track_duration"][tracknumbertmp] + 1
             )
 
-            # Find track lengths that are within max_trackduration
-            # Only record these to avoid array index out of bounds
-            # itracklength = out_tracklength[tracknumbertmp]
             itracklength = out_dict["track_duration"][tracknumbertmp]
-            ridx = itracklength <= max_trackduration
-            # Loop over each variable and assign values to output dictionary
+            # Keep the values of this file
             for ivar in var_names:
-                # Concatenate arrays for 2D variables
-                out_dict[ivar] = np.concatenate(
-                    (out_dict[ivar], iResult[ivar])
-                )
-            # row, column indices for sparse matrix
-            # row:tracks, col:times
-            row_idx = np.concatenate((row_idx, tracknumbertmp[ridx])).astype(int)
-            col_idx = np.concatenate((col_idx, itracklength[ridx] - 1)).astype(int)
+                pieces[ivar].append(iResult[ivar])
+            # row, column indices for sparse matrix (row:tracks, col:times)
+            # Collect all entries unconditionally; filtering happens after the
+            # auto-update check so that max_trackduration is already final.
+            row_pieces.append(tracknumbertmp)
+            col_pieces.append(itracklength - 1)
+
+    # Assign the values of all files to the output dictionary
+    for ivar in var_names:
+        out_dict[ivar] = np.concatenate([np.array([])] + pieces[ivar])
+    row_idx = np.concatenate([np.array([])] + row_pieces).astype(int)
+    col_idx = np.concatenate([np.array([])] + col_pieces).astype(int)
+
+    logger.info(f"trackstats: collecting the per-file results took {(time.time() - t0_collect) / 60.0:.2f} min")
 
     #########################################################################################
     # Check data max duration against config set up
-    # Provide warning message and exit if 'duration_range' is too short
     data_max_trackduration = np.nanmax(out_dict["track_duration"])
     if data_max_trackduration > max_trackduration:
-        logger.critical(f"WARNING: Max track duration in data ({data_max_trackduration}) " +
-                        f"exceeds 'duration_range' ({duration_range}) in the config file!")
-        logger.critical(f"This would cause missing statistics in long-lived tracks!")
-        logger.critical(f"Increase 'duration_range' in the config file.")
-        logger.critical(f"Tracking will now exit.")
-        sys.exit()
+        if duration_range_auto_update:
+            # Round up to the nearest multiple of duration_range_round_base
+            new_max = int(
+                np.ceil(data_max_trackduration / duration_range_round_base)
+                * duration_range_round_base
+            )
+            logger.warning(
+                f"Max track duration in data ({data_max_trackduration}) exceeds "
+                f"'duration_range' max ({max_trackduration}). "
+                f"Auto-updating max_trackduration: {max_trackduration} -> {new_max} "
+                f"(rounded up to nearest {duration_range_round_base})."
+            )
+            max_trackduration = new_max
+            # Propagate the updated value back into config so that downstream
+            # functions called in the same run (e.g. identifymcs) see the
+            # correct max_trackduration when they read duration_range.
+            config["duration_range"] = [min(duration_range), max_trackduration]
+        else:
+            logger.critical(f"WARNING: Max track duration in data ({data_max_trackduration}) " +
+                            f"exceeds 'duration_range' ({duration_range}) in the config file!")
+            logger.critical(f"This would cause missing statistics in long-lived tracks!")
+            logger.critical(f"Increase 'duration_range' in the config file, or set "
+                            f"'duration_range_auto_update: True' to allow automatic expansion.")
+            logger.critical(f"Tracking will now exit.")
+            sys.exit()
+
+    # Filter row/col indices and variable data to the (possibly updated) max_trackduration.
+    # This is the single, correct filtering point — data was collected unconditionally above.
+    valid_mask = col_idx < max_trackduration
+    for ivar in var_names:
+        out_dict[ivar] = out_dict[ivar][valid_mask]
+    row_idx = row_idx[valid_mask].astype(int)
+    col_idx = col_idx[valid_mask].astype(int)
 
     # Convert 2D variables to sparse arrays
     row_col_ind = (row_idx, col_idx)
@@ -265,7 +314,7 @@ def trackstats_driver(config):
             )
 
     t1_files = (time.time() - t0_files) / 60.0
-    logger.debug(("Files processing time (min): ", t1_files))
+    logger.info(f"trackstats: files stage + collect + sparse arrays took {t1_files:.2f} min")
     logger.debug("Finish collecting track statistics")
 
     trackidx_all = np.arange(0, len(out_dict["track_duration"]))
@@ -280,7 +329,7 @@ def trackstats_driver(config):
         out_dict, out_dict_attrs, fillval, max_trackduration)
 
     t1_status = (time.time() - t0_status) / 60.0
-    logger.debug(("Start/end status processing time (min): ", t1_status))
+    logger.info(f"trackstats: start/end status took {t1_status:.2f} min")
     logger.debug("Starting and ending status done")
 
     #########################################################################################
@@ -318,6 +367,14 @@ def trackstats_driver(config):
         numtracks = len(out_dict["track_duration"])
         trackidx_keep = trackidx_all
 
+    if numtracks == 0:
+        # No track is left (every track was shorter than the minimum duration: a period or a small domain without features
+        # has only the one-file tracks that gettracks gives the extra, unlinked cloud of each file). Write an empty sparse file
+        # and end here; the merger/split correction below cannot work on zero tracks.
+        logger.warning("trackstats: no track is left after removing the short tracks, writing an empty trackstats file")
+        write_empty_trackstats_sparse(config, trackstats_sparse_outfile)
+        return trackstats_outfile
+
     #########################################################################################
     # Correct merger and split cloud numbers
     logger.debug("Correcting mergers and splits")
@@ -346,7 +403,7 @@ def trackstats_driver(config):
         (adjusted_out_splitnumber, row_col_ind), shape=shape_2d, dtype=np.int32,
     )
     t1_ms = (time.time() - t0_ms) / 60.0
-    logger.debug(("Correct merge/split processing time (min): ", t1_ms))
+    logger.info(f"trackstats: merge/split correction took {t1_ms:.2f} min")
     logger.debug("Merge and split adjustments done")
 
     #########################################################################################
@@ -378,17 +435,28 @@ def trackstats_driver(config):
             "comments": "1: adjustment applied, 0: no adjustment",
         }
 
-    # Write dense arrays output file
+    # Write dense netCDF or row-table output file
     if trackstats_dense_netcdf == 1:
-        write_trackstats_dense(config, fillval, fillval_f,
-                               max_trackduration, numtracks, out_dict, out_dict_attrs, times_dimname,
-                               times_idx_varname, tracks_dimname, tracks_idx_varname, trackstats_outfile)
+        t0_write = time.time()
+        if stats_format == "rows":
+            write_trackstats_rows(config, fillval, fillval_f,
+                                  max_trackduration, numtracks, out_dict, out_dict_attrs, row_out, col_out,
+                                  times_dimname, times_idx_varname, tracks_dimname, tracks_idx_varname,
+                                  trackstats_rows_outfolder)
+            logger.info(f"trackstats: row tables written in {(time.time() - t0_write) / 60.0:.2f} min")
+        else:
+            write_trackstats_dense(config, fillval, fillval_f,
+                                   max_trackduration, numtracks, out_dict, out_dict_attrs, times_dimname,
+                                   times_idx_varname, tracks_dimname, tracks_idx_varname, trackstats_outfile)
+            logger.info(f"trackstats: dense file written in {(time.time() - t0_write) / 60.0:.2f} min")
 
     # Write sparse arrays output file
+    t0_write = time.time()
     write_trackstats_sparse(config, numtracks, out_dict_attrs, out_dict, row_out, tracks_dimname,
                             trackstats_sparse_outfile)
+    logger.info(f"trackstats: sparse file written in {(time.time() - t0_write) / 60.0:.2f} min")
     # import pdb; pdb.set_trace()
-    return trackstats_outfile
+    return trackstats_rows_outfolder if (trackstats_dense_netcdf == 1 and stats_format == "rows") else trackstats_outfile
 
 
 def adjust_positions_for_tracks(out_dict, thresh_x,thresh_y, pbc_max_domain_fraction, feature_type):
@@ -416,6 +484,14 @@ def adjust_positions_for_tracks(out_dict, thresh_x,thresh_y, pbc_max_domain_frac
         variable_names = [
             'core_meanlat', 'core_meanlon', 'core_mean_y', 'core_mean_x',
             'cell_meanlat', 'cell_meanlon', 'cell_mean_y', 'cell_mean_x'
+        ]
+    elif feature_type == 'radar_feature':
+        # mean_x/mean_y and x/y_weightedcentroid are projected [km] positions,
+        # not lat/lon-like, and are intentionally left out here (same
+        # limitation as radar_cells' core_mean_x/y use of pixel-count
+        # thresholds against km values - not PBC-unwrapped for this type).
+        variable_names = [
+            'meanlat', 'meanlon', 'lat_weightedcentroid', 'lon_weightedcentroid',
         ]
     else:
         variable_names = ['meanlat', 'meanlon']
@@ -481,9 +557,9 @@ def adjust_sparse_positions(data, indptr, thresh, pbc_max_domain_fraction):
         end = indptr[i + 1]
         if start >= end:
             continue  # No data for this track
+        # Every stored value is a position (the matrix has no entry where a track has no cloud): a value of exactly 0 is the equator, the
+        # Greenwich meridian or the origin of an idealized domain, a missing position is NaN
         track_values = data[start:end]
-        # Replace zeros with NaNs if necessary
-        track_values = np.where(track_values != 0, track_values, np.nan)
         # Adjust positions and collect adjustment flag
         adjusted_values, adjustment_made = adjust_position_continuous_simple(track_values, thresh, pbc_max_domain_fraction)
         # Update the data array in-place
@@ -495,6 +571,10 @@ def adjust_sparse_positions(data, indptr, thresh, pbc_max_domain_fraction):
 def adjust_position_continuous_simple(values, thresh, pbc_max_domain_fraction):
     """
     Adjust positions in a 1D array to ensure continuity across periodic boundaries.
+
+    Each value is compared with the last valid adjusted value before it, also across missing values (NaN), so that a crossing back during a
+    gap takes its offset back. (Before 2026-12 a value next to a NaN was not compared: the offset of an earlier crossing stayed on after
+    the gap, the next crossing added another one, and the positions were several domain sizes away.)
 
     Args:
         values: np.ndarray()
@@ -513,10 +593,13 @@ def adjust_position_continuous_simple(values, thresh, pbc_max_domain_fraction):
     adjusted_values = np.copy(values)
     adjustment_made = False  # Initialize adjustment flag
 
-    for i in range(1, len(values)):
-        if np.isnan(values[i]) or np.isnan(values[i - 1]):
+    last = None   # index of the last valid value
+    # Loop over the valid values: compare each with the one before it
+    for i in np.flatnonzero(~np.isnan(values)):
+        previous, last = last, i
+        if previous is None:
             continue
-        diff = adjusted_values[i] - adjusted_values[i - 1]
+        diff = adjusted_values[i] - adjusted_values[previous]
         if diff > thresh:
             adjusted_values[i:] -= thresh/pbc_max_domain_fraction
             adjustment_made = True  # Adjustment was made
@@ -525,6 +608,38 @@ def adjust_position_continuous_simple(values, thresh, pbc_max_domain_fraction):
             adjustment_made = True  # Adjustment was made
             
     return adjusted_values, adjustment_made
+
+
+def write_empty_trackstats_sparse(config, trackstats_sparse_outfile):
+    """
+    Write a sparse trackstats file without tracks (for a period in which no file has a tracked feature).
+
+    It has the variables that the steps after trackstats read first (track_duration, the merge / split links and the two index
+    variables of the sparse layout), all of length zero.
+
+    Args:
+        config: dictionary
+            Config parameters (tracks_dimname, times_dimname).
+        trackstats_sparse_outfile: string
+            Output file name.
+    """
+    tracks_dimname = config["tracks_dimname"]
+    sparse_dimname = "sparse_index"
+    empty = np.zeros(0, dtype=np.int32)
+    ds = xr.Dataset(
+        {
+            "track_duration": ([tracks_dimname], empty),
+            "end_merge_tracknumber": ([tracks_dimname], empty),
+            "start_split_tracknumber": ([tracks_dimname], empty),
+            f"{tracks_dimname}_indices": ([sparse_dimname], empty),
+            f"{config['times_dimname']}_indices": ([sparse_dimname], empty),
+        },
+        coords={tracks_dimname: np.zeros(0, dtype=np.int64), sparse_dimname: np.zeros(0, dtype=np.int64)},
+        attrs={"Title": "Track statistics (sparse): no tracked feature in this period"},
+    )
+    if os.path.isfile(trackstats_sparse_outfile):
+        os.remove(trackstats_sparse_outfile)
+    ds.to_netcdf(trackstats_sparse_outfile, mode="w", format="NETCDF4", unlimited_dims=[tracks_dimname, sparse_dimname])
 
 
 def write_trackstats_sparse(config, numtracks, out_dict_attrs, out_dict, row_out, tracks_dimname,
@@ -577,6 +692,20 @@ def write_trackstats_sparse(config, numtracks, out_dict_attrs, out_dict, row_out
         tracks_dimname: ([tracks_dimname], np.arange(0, numtracks)),
         sparse_dimname: ([sparse_dimname], np.arange(0, len(row_out))),
     }
+    # Compute pixel length statistics for metadata
+    _pixel_area = get_pixel_area(config)
+    if np.ndim(_pixel_area) >= 2:
+        _pixel_lengths = np.sqrt(_pixel_area.ravel())
+        pixel_length_km_stats = np.array([
+            np.nanmean(_pixel_lengths),
+            np.nanmedian(_pixel_lengths),
+            np.nanmin(_pixel_lengths),
+            np.nanmax(_pixel_lengths),
+        ])
+    else:
+        _pl = np.sqrt(float(_pixel_area))
+        pixel_length_km_stats = np.array([_pl, _pl, _pl, _pl])
+
     # Define global attributes
     gattrlist = {
         "Title": 'Statistics of each track',
@@ -590,6 +719,8 @@ def write_trackstats_sparse(config, numtracks, out_dict_attrs, out_dict, row_out
         "timegap_hour": config["timegap"],
         "time_resolution_hour": config["datatimeresolution"],
         "pixel_radius_km": config["pixel_radius"],
+        "pixel_length_km_stats": pixel_length_km_stats,
+        "pixel_length_km_stats_description": "Pixel length [mean, median, min, max] in km",
     }
     # Define output Xarray dataset
     dsout = xr.Dataset(varlist, coords=coordlist, attrs=gattrlist)
@@ -597,6 +728,9 @@ def write_trackstats_sparse(config, numtracks, out_dict_attrs, out_dict, row_out
     comp = dict(zlib=True)
     encoding = {var: comp for var in dsout.data_vars}
     # Write to netcdf file
+    # Touch output file so HDF5 1.14.x H5Fis_accessible() probe does not
+    # fail with ENOENT and emit spurious diagnostics to stderr
+    open(trackstats_sparse_outfile, 'ab').close()
     dsout.to_netcdf(path=trackstats_sparse_outfile,
                     mode='w',
                     format='NETCDF4',
@@ -678,6 +812,20 @@ def write_trackstats_dense(config, fillval, fillval_f,
         tracks_dimname: ([tracks_dimname], np.arange(0, numtracks)),
         times_dimname: ([times_dimname], np.arange(0, max_trackduration)),
     }
+    # Compute pixel length statistics for metadata
+    _pixel_area = get_pixel_area(config)
+    if np.ndim(_pixel_area) >= 2:
+        _pixel_lengths = np.sqrt(_pixel_area.ravel())
+        pixel_length_km_stats = np.array([
+            np.nanmean(_pixel_lengths),
+            np.nanmedian(_pixel_lengths),
+            np.nanmin(_pixel_lengths),
+            np.nanmax(_pixel_lengths),
+        ])
+    else:
+        _pl = np.sqrt(float(_pixel_area))
+        pixel_length_km_stats = np.array([_pl, _pl, _pl, _pl])
+
     # Define global attributes
     gattrlist = {
         "Title": 'Statistics of each track',
@@ -691,6 +839,8 @@ def write_trackstats_dense(config, fillval, fillval_f,
         "timegap_hour": config["timegap"],
         "time_resolution_hour": config["datatimeresolution"],
         "pixel_radius_km": config["pixel_radius"],
+        "pixel_length_km_stats": pixel_length_km_stats,
+        "pixel_length_km_stats_description": "Pixel length [mean, median, min, max] in km",
     }
     # Define output Xarray dataset
     dsout = xr.Dataset(varlist, coords=coordlist, attrs=gattrlist)
@@ -698,10 +848,88 @@ def write_trackstats_dense(config, fillval, fillval_f,
     comp = dict(zlib=True)
     encoding = {var: comp for var in dsout.data_vars}
     # Write to netcdf file
+    # Touch output file so HDF5 1.14.x H5Fis_accessible() probe does not
+    # fail with ENOENT and emit spurious diagnostics to stderr
+    open(trackstats_outfile, 'ab').close()
     dsout.to_netcdf(path=trackstats_outfile,
                     mode='w',
                     format='NETCDF4',
                     unlimited_dims=tracks_dimname,
                     encoding=encoding)
     logger.info(trackstats_outfile)
+    return
+
+
+def write_trackstats_rows(config, fillval, fillval_f,
+                          max_trackduration, numtracks, out_dict, out_dict_attrs, row_out, col_out,
+                          times_dimname, times_idx_varname, tracks_dimname, tracks_idx_varname,
+                          trackstats_rows_outfolder):
+    """
+    Write track statistics directly from sparse CSR matrices to row-based Parquet tables (stats_format: rows)
+    without materializing dense [numtracks, max_trackduration] arrays.
+
+    The tables and metadata match rowstats.dense_to_rows(write_trackstats_dense(...)) exactly.
+    """
+    from pyflextrkr.rowstats import TableBuilder, write_rows
+
+    logger = logging.getLogger(__name__)
+    logger.debug("Writing trackstats row tables ... ")
+
+    # Compute pixel length statistics for metadata (identical to write_trackstats_dense)
+    _pixel_area = get_pixel_area(config)
+    if np.ndim(_pixel_area) >= 2:
+        _pixel_lengths = np.sqrt(_pixel_area.ravel())
+        pixel_length_km_stats = np.array([
+            np.nanmean(_pixel_lengths),
+            np.nanmedian(_pixel_lengths),
+            np.nanmin(_pixel_lengths),
+            np.nanmax(_pixel_lengths),
+        ])
+    else:
+        _pl = np.sqrt(float(_pixel_area))
+        pixel_length_km_stats = np.array([_pl, _pl, _pl, _pl])
+
+    gattrlist = {
+        "Title": 'Statistics of each track',
+        "Institution": 'Pacific Northwest National Laboratory',
+        "Contact": 'Zhe Feng, zhe.feng@pnnl.gov',
+        "Created_on": time.ctime(time.time()),
+        "startdate": config["startdate"],
+        "enddate": config["enddate"],
+        "timegap_hour": config["timegap"],
+        "time_resolution_hour": config["datatimeresolution"],
+        "pixel_radius_km": config["pixel_radius"],
+        "pixel_length_km_stats": pixel_length_km_stats,
+        "pixel_length_km_stats_description": "Pixel length [mean, median, min, max] in km",
+    }
+
+    duration = out_dict["track_duration"]
+    nentries = int(duration.sum())
+    bt_indptr = out_dict["base_time"].indptr
+    builder = TableBuilder(
+        duration,
+        max_trackduration,
+        tracks_dim=tracks_dimname,
+        times_dim=times_dimname,
+        global_attrs=gattrlist,
+    )
+
+    skip_keys = {tracks_idx_varname, times_idx_varname}
+    for key, value in out_dict.items():
+        if key in skip_keys:
+            continue
+        if value.ndim == 1:
+            builder.add_track_var(key, value, out_dict_attrs[key])
+        elif value.ndim == 2:
+            if value.nnz == nentries and np.array_equal(value.indptr, bt_indptr):
+                flat = value.data
+            else:
+                flat = np.asarray(value[row_out, col_out]).ravel().astype(value.dtype)
+            fill = fillval_f if np.issubdtype(flat.dtype, np.floating) else fillval
+            builder.add_entry_var(key, flat, out_dict_attrs[key], fill=fill)
+
+    if os.path.isdir(trackstats_rows_outfolder):
+        shutil.rmtree(trackstats_rows_outfolder)
+    write_rows(builder.build(), trackstats_rows_outfolder)
+    logger.info(trackstats_rows_outfolder)
     return

@@ -98,7 +98,7 @@ python run_mcs_tbpf.py config.yml
 ```
 
 ### **Example run scripts and config files are in the highlighted directories:**
-![](https://portal.nersc.gov/project/m1867/PyFLEXTRKR/figures/run_command_explanation.png)
+![](https://github.com/FlexTRKR/PyFLEXTRKR/releases/download/docs-assets/run_command_explanation.png)
 
 
 ## **1.3.	Key parameters in the config file**
@@ -152,7 +152,7 @@ clouddata_path       |	Input data file directory |
 
 Running the code in parallel mode significantly reduces the time it takes to finish, particularly for larger datasets and/or longer continuous tracking period. For example, the figure below shows the performance scaling of tracking MCSs over South America for a one-month period using different number of processors (CPUs). Running with 16 processors (parallel) results in ~10x speed up compared to using a single processor (serial), cutting down the processing time from ~30 min (serial) to ~3 min (parallel). The performance scaling varies with the size of the dataset, but larger datasets likely scales better with more processors. The size of the dataset used in this performance test is moderate to small (690 x 480 pixels with 744 time frames).
 
-![](https://portal.nersc.gov/project/m1867/PyFLEXTRKR/figures/performance_test_small.png)
+![](https://github.com/FlexTRKR/PyFLEXTRKR/releases/download/docs-assets/performance_test_small.png)
 
 
 There are two parallel options, controlled by setting the *run_parallel* value, as explained in **Table 5**.
@@ -221,12 +221,21 @@ The script replaces the STARTDATE and ENDDATE in [a config template](https://git
 Similarly, an [example script](https://github.com/FlexTRKR/PyFLEXTRKR/blob/main/Analysis/make_monthly_processlist.sh) is provided to demonstrate how to post process large amount of tracking outputs to get monthly means. The example script creates a tasklist for calculating multiple years of monthly mean MCS statistics files that can be run in parallel using [TaskFarmer](https://docs.nersc.gov/jobs/workflow/taskfarmer/) on DOE's HPC system [NERSC](https://www.nersc.gov/). An example slurm script using TaskFarmer to run the tasklist is provided [here](https://github.com/FlexTRKR/PyFLEXTRKR/blob/main/Analysis/slurm.submit_mcs_monthly_rainmap.sh). The post processed monthly data can then be further analyzed and visualized, see [**Gallery of Statistical Analysis**](https://github.com/FlexTRKR/PyFLEXTRKR/blob/main/AnalysisGallery.md) for more examples.
 
 
+## **1.7.	Long runs: stitching periods and row-based statistics**
+
+Two options for tracking many months or years (radar MCS pipeline, `run_mcs_radar3d.py`):
+
+- **Stitching.** Periods (e.g., months) that share one cloudid file at their boundary are tracked at the same time in separate jobs, and their track numbers are joined afterwards into the file that one `gettracknumbers` run over all of them would have made, so that a track that crosses a boundary stays one track: [docs/stitching.md](docs/stitching.md).
+- **Row-based statistics** (`stats_format: rows`). The statistics files of identifymcs, regionprops and speed are stored as Parquet tables with one row per (track, time) that exists, instead of mostly empty `[tracks, times, slots]` arrays: a year fits in one file, the serial steps take seconds, and `load_trackstats` returns the usual dense Dataset of any selection of tracks: [docs/rowstats.md](docs/rowstats.md). The Tb+PF run also writes the dense netCDF file of the final statistics; to analyse the row tables with Pandas instead of Xarray see [docs/rowstats_pandas.md](docs/rowstats_pandas.md). The command `rowsdump X.rows` (or `rowsdump config.yml`) shows the dimensions, variables and attributes of these files, as `ncdump -h` does for netCDF: [docs/rowstats.md](docs/rowstats.md#quick-look-from-the-command-line).
+
+With `verify_step_outputs: True` (default) every step of `run_mcs_radar3d.py` checks its outputs and the run exits with code 1 if they are not complete; `skip_completed_steps: True` continues a run that stopped by skipping the steps that are complete. A frame without features still has a cloudid file, a frame skipped by `miss_thresh` is counted through `idfeature_manifest.json`, and a period in which no cloudid file has a feature ends cleanly: trackstats writes an empty file, the checks pass with a warning and the later steps are skipped. Readers of the statistics use `pyflextrkr.rowstats.load_trackstats` (dense file or row folder) and `stats_exists`; `write_dense_netcdf` (or `runscripts/convert_stats.py to-dense X.rows`) writes the dense netCDF file of the old step from row tables, block by block, under the old file name.
+
 # **2.	Algorithm and Workflow**
 
 ---
 **Tracking** in PyFLEXTRKR primarily uses object overlap technique, with an option to use advection estimates (2D cross-correlation) to increase overlap probability. Largest overlap objects are tracked continuously, and smaller overlap objects are marked as merging/splitting.
 
-![](https://portal.nersc.gov/project/m1867/PyFLEXTRKR/figures/tracking_merging_splitting.gif)
+![](https://github.com/FlexTRKR/PyFLEXTRKR/releases/download/docs-assets/tracking_merging_splitting.gif)
 
 
 The main workflow of PyFLEXTRKR is illustrated in **Figure 1**. Explanation on the purpose for each of the steps are provided below.
@@ -268,7 +277,7 @@ In parallel processing, the track numbers belonging to the same time are first r
 **Output:** `pixel_path_name/pixeltracking_filebase_yyyymmdd_hhmmss.nc`
 
 
-![](https://portal.nersc.gov/project/m1867/PyFLEXTRKR/figures/PyFLEXTRKR_workflow_illustration_combine1.gif)
+![](https://github.com/FlexTRKR/PyFLEXTRKR/releases/download/docs-assets/PyFLEXTRKR_workflow_illustration_combine1.gif)
 ### **Figure 1.** PyFLEXTRKR key workflow illustration.
 
 
@@ -314,5 +323,5 @@ Calculate robust MCS movement statistics such as movement speed, direction, and 
 
 
 
-![](https://portal.nersc.gov/project/m1867/PyFLEXTRKR/figures/PyFLEXTRKR_workflow_illustration_combine2.gif)
+![](https://github.com/FlexTRKR/PyFLEXTRKR/releases/download/docs-assets/PyFLEXTRKR_workflow_illustration_combine2.gif)
 ### **Figure 2. PyFLEXTRKR MCS tracking workflow. The first four steps are the same that in Figure 1.**

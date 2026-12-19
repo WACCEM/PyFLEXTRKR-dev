@@ -6,9 +6,12 @@ dependencies:
   - astropy
   - cartopy
   - colorcet
+  - colormaps
   - colormath
   - dask
+  - easygems
   - ffmpeg
+  - healpy
   - healpix
   - intake==0.7.0
   - intake-xarray==0.7.0
@@ -19,6 +22,8 @@ dependencies:
   - numpy
   - pandas
   - pip
+  - pyarrow
+  - pytest
   - pytz
   - scikit-image>=0.22
   - scikit-learn
@@ -26,4 +31,5 @@ dependencies:
   - seaborn
   - xarray>=2025.1.2
   - xesmf>=0.8
-  - zarr<3.0.0
+  - zarr>=3.0.0
+  - mamba

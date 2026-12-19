@@ -13,8 +13,7 @@ from pyflextrkr.matchtbpf_driver import match_tbpf_tracks
 from pyflextrkr.robustmcspf_saag import define_robust_mcs_pf
 from pyflextrkr.mapfeature_driver import mapfeature_driver
 from pyflextrkr.movement_speed import movement_speed
-from pyflextrkr.convert_to_zarr import convert_mask_to_zarr
-from pyflextrkr.remap_healpix import remap_mask_to_healpix
+from pyflextrkr.remap_healpix_zarr import remap_to_healpix_zarr
 
 if __name__ == '__main__':
 
@@ -45,6 +44,12 @@ if __name__ == '__main__':
         cluster = LocalCluster(n_workers=config['nprocesses'], threads_per_worker=1)
         client = Client(cluster)
         client.run(setup_logging)
+        client.wait_for_workers(config["nprocesses"], timeout=60)
+        # Report requested vs actual workers for easier diagnostics on shared systems.
+        actual_workers = len(client.scheduler_info().get('workers', {}))
+        logger.info(
+            f"LocalCluster requested n_workers={config['nprocesses']}, actual connected workers={actual_workers}"
+        )
     elif run_parallel == 2:
         # Dask scheduler
         # Get the scheduler filename from input argument
@@ -55,6 +60,8 @@ if __name__ == '__main__':
             client = Client(scheduler_file=scheduler_file, timeout=timeout)
             client.run(setup_logging)
             logger.info("Successfully connected to Dask scheduler")
+            actual_workers = len(client.scheduler_info().get('workers', {}))
+            logger.info(f"Connected scheduler currently has {actual_workers} workers")
         except Exception as e:
             logger.error(f"Failed to connect to Dask scheduler: {e}")
             sys.exit(1)
@@ -102,21 +109,11 @@ if __name__ == '__main__':
     if config.get('run_speed', False):
         movement_speed(config)
 
-    # Step 10 - Convert MCS mask files to Zarr
-    if config.get('run_convert_to_zarr', False):
-        # Mask only
-        if config.get('create_mask_zarr', False):
-            convert_mask_to_zarr(config, output_preset='mask')
-        # tb + precipitation
-        if config.get('create_tbpr_zarr', False):
-            convert_mask_to_zarr(config, output_preset='tbpr')
-        # All variables
-        # if config.get('create_full_zarr', False):
-        #     convert_mask_to_zarr(config, output_preset='full')
-
-    # Step 11 - Remap MCS mask to HEALPix grid
+    # Step 10 - Remap MCS mask to HEALPix grid
     if config.get('run_remap_healpix', False):
-        remap_mask_to_healpix(config)
+        # Scope this workaround to remap only so earlier steps keep default rechunk behavior.
+        with dask.config.set({"array.rechunk.method": "tasks"}):
+            remap_to_healpix_zarr(config)
 
     # Clean up resources
     if run_parallel >= 1:
