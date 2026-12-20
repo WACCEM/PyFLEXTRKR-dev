@@ -170,5 +170,9 @@ def test_no_echo_fill_changes_only_the_background():
     assert (zero[no_echo] == 0).all()
     # Without the flag the pixels are not observed, the option changes nothing
     np.testing.assert_array_equal(classify(ds, sl3d_noecho_fill=0, **keys), left_out)
+    # The flag may be equal to the fill value of the code (-9999 in the regridded GridRad files): the same result as with -99
+    same = flagged.copy(deep=True)
+    same[CONFIG["reflectivity_varname"]] = same[CONFIG["reflectivity_varname"]].where(same[CONFIG["reflectivity_varname"]] != -99, -9999.0)
+    np.testing.assert_array_equal(classify(same, **dict(keys, reflectivity_noecho_values=[-9999.0], sl3d_noecho_fill=0)), zero)
     with pytest.raises(ValueError, match="exclude each other"):
         classify(flagged, sl3d_noecho_fill=0, sl3d_noecho_as_value=True, **keys)

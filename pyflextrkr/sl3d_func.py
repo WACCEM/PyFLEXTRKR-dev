@@ -60,8 +60,10 @@ def run_sl3d(ds, config):
     # (copies: the values are changed below and must not change the input Dataset)
     refl3d = ds[reflectivity_varname].squeeze().copy(deep=True)
     meltinglevelheight = np.array(ds[meltlevel_varname].squeeze().data, dtype=float, copy=True)
-    # Replace fillval with NaN
-    refl3d = refl3d.where(refl3d != fillval)
+    # Replace fillval with NaN, unless it is the flag of no echo in the input (e.g., -9999 in the regridded GridRad files): that is an
+    # observed pixel, not missing data
+    if np.float32(fillval) not in noecho_values:
+        refl3d = refl3d.where(refl3d != fillval)
 
     # Use only some of the vertical levels (default: all)
     if sl3d_heights is not None:
