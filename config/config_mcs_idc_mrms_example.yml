@@ -181,6 +181,7 @@ landfrac_thresh: [90, 100]             # [%]
 nmaxpf: 10
 dbz_thresh: 10                         # [dBZ] dbztracknumber
 mcs_lifecycle_thresh: 8
+mapfeature_mcs_number_varname: mcs_number   # pixel map mcs_number: the number of the MCS track (1, 2, 3, ... of the stats file) on the MCS mask, 0 elsewhere (null: not written)
 
 # Movement speed
 lag_for_speed: 1

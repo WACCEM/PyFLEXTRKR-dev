@@ -1,11 +1,15 @@
 """Tests of the MCS / IDC identification (row tables, definition radar) and of the monthly maps with small synthetic data."""
+from unittest import mock
+
 import numpy as np
 import pytest
 import xarray as xr
 
 from pyflextrkr.identifymcs_tb_rows import fold_tb_fragments, idc_candidates, tb_fragment_links
 from pyflextrkr.monthly_stats_driver import accumulate_files, add_results, stats_level, swath_maps
-from pyflextrkr.robustmcs_rows import idc_periods, radar_mcs_periods
+from pyflextrkr.robustmcs_rows import define_robust_mcs_pf_rows, idc_periods, radar_mcs_periods
+from pyflextrkr.rowstats import TableBuilder, read_tables
+from synthetic_tbpf import random_pf_stats_file, tb_config
 
 TYPES = {1: "mcs", 2: "idc"}
 
@@ -72,6 +76,28 @@ def test_idc_periods():
     params = dict(idc_core_area_thresh=0, idc_pf_area_thresh=0, idc_pf_durationthresh=1)
     status, is_idc = idc_periods(core, pf, np.array([0, 2, 4]), 1.0, params)
     assert is_idc.tolist() == [False, True] and status.tolist() == [False, False, True, True]
+
+
+def test_mcs_number(tmp_path):
+    """mcs_number counts the final MCS in the order of the tracks, also when some Tb MCS fail the radar test; 0 for IDC."""
+    stats = str(tmp_path) + "/"
+    config = tb_config(stats, feature_type="tb_pf_radar3d", robustmcs_definition="radar", track_idc=True, mcs_pf_majoraxis_thresh=30)
+    _, folder = random_pf_stats_file(stats, 3, config)
+    tables = read_tables(folder)
+    # Add the radar variables of the largest PF (echo everywhere) and the type of the tracks from the Tb (every third is IDC)
+    builder = TableBuilder.from_tables(tables)
+    ntb, nentries = len(tables.duration), int(tables.offsets[-1])
+    builder.add_track_var("track_type", np.where(np.arange(ntb) % 3 == 0, 2, 1).astype(np.int16), {"units": "unitless"})
+    tables = builder.build()
+    for name in ("pf_cc45area__0", "pf_corearea__0"):
+        tables.entries[name] = np.full(nentries, 100.0, dtype=np.float32)
+    with mock.patch("pyflextrkr.robustmcs_rows.read_tables", return_value=tables):
+        out = read_tables(define_robust_mcs_pf_rows(config))
+    number, kind, source = (np.asarray(out.tracks[k]) for k in ("mcs_number", "track_type", "idc_source"))
+    # There are MCS, IDC from Tb and MCS from Tb that failed the radar test
+    assert (kind == 1).sum() > 1 and set(source.tolist()) == {0, 1, 2}
+    assert number.dtype == np.int32 and (number[kind != 1] == 0).all()
+    np.testing.assert_array_equal(number[kind == 1], np.arange(1, (kind == 1).sum() + 1))
 
 
 @pytest.fixture

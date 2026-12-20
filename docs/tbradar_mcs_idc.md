@@ -100,7 +100,7 @@ input_sources:
 | `input_fill_missing` | `True`: a variable other than the Tb and the reflectivity that a file lacks is missing at that time. Every case is logged and recorded in the attribute `missing_sources`. A name that is in none of the files stops the run |
 | `pass_varname` | Other 2D variables to copy to the pixel-level files: `{input name: output name}` |
 
-**No echo is not missing coverage.** A radar file can have a flag for "observed, no echo" (-99 in MRMS) and another for "not observed". List the no-echo flags in `reflectivity_noecho_values`. If you regrid the reflectivity yourself, do it in linear units with no echo as zero, and not in dBZ with the flag as a number ([why](#no-echo--99-dbz-in-sl3d)).
+**No echo is not missing coverage.** A radar file can have a flag for "observed, no echo" (-99 in MRMS) and another for "not observed". List the no-echo flags in `reflectivity_noecho_values`. The flag may be -9999, as in the regridded GridRad files. If you regrid the reflectivity yourself, do it in linear units with no echo as zero, and not in dBZ with the flag as a number ([why](#no-echo--99-dbz-in-sl3d)).
 
 ## Config parameters
 
@@ -176,18 +176,37 @@ python config/generate_tbpf_mcstracking_scripts.py -s 2021-01 -e 2021-12 -c conf
 
 Without `--submit` the files are only written. The template has the same parameters as the example config.
 
+### One job per year, three radar data sets
+
+[generate_mcs_idc_year_jobs.py](../config/generate_mcs_idc_year_jobs.py) writes the config and the job of every year, from the example config and the separate input files of the US MCS-IDC data set. All the steps of a year run in one job on one node.
+
+| `--sources` | Radar data | Months | Coverage |
+|---|---|---|---|
+| `gridrad_v3` | GridRad v3.1, 2004-2017 | All | East of 115° W |
+| `gridrad_v4` | GridRad v4, 2008-2021 | April-August | CONUS |
+| `mrms` | MRMS, from 2021 | All | CONUS, larger than GridRad |
+
+```bash
+python config/generate_mcs_idc_year_jobs.py --sources mrms --years 2021-2026 --root /path/to/output --account <account>     # add --submit to submit
+```
+
+- The output is in `<root>/<source>/<year>/`. An hour without a radar file is missing data: the clouds are tracked, but have no PF.
+- A year ends at 23:00 on its last day. Tracks that cross the new year are cut there.
+- Outside the radar coverage there is no MCS or IDC, because both need the radar echo.
+
 ## Output
 
 | File | Content |
 |---|---|
 | `stats/mcs_tracks_final_<dates>.rows` | Statistics of all tracks, one row per track and hour ([how to read them](rowstats_pandas.md)) |
-| `mcstracking/<dates>/mcstrack_YYYYMMDD_HHMMSS.nc` | Pixel-level maps: track numbers of the CCS and the PF, `track_type`, and the input fields |
+| `mcstracking/<dates>/mcstrack_YYYYMMDD_HHMMSS.nc` | Pixel-level maps: track numbers of the CCS and the PF, `track_type`, `mcs_number`, and the input fields |
 | `stats/monthly/mcs_statsmap_YYYYMM.nc` | Monthly maps |
 
 | Track variable | Meaning |
 |---|---|
 | `track_type` | 1 MCS, 2 IDC |
 | `idc_source` | 0 MCS; 1 IDC from its Tb; 2 large and long-lived in Tb, but it fails the radar test of the MCS. Leave out 2 to keep only small or short storms |
+| `mcs_number` | The sequential number of the MCS tracks of the file: 1, 2, 3, ... in the order of the tracks, 0 for IDC. The same as in the radar MCS tracking. The pixel-level files have it as a map on the mask of every MCS (`mapfeature_mcs_number_varname`) |
 
 ### Monthly maps
 

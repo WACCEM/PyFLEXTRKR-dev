@@ -714,7 +714,7 @@ def _check_robustmcs(config, strict):
     names, ntracks, message = _variables_and_tracks(config, config["mcsrobust_filebase"])
     if names is None:
         return False, message
-    needed = ("pf_mcsstatus", "pf_lifetime", "track_duration") + (("track_type", "idc_source") if config.get("track_idc", False) else ())
+    needed = ("pf_mcsstatus", "pf_lifetime", "track_duration") + (("track_type", "idc_source", "mcs_number") if config.get("track_idc", False) else ())
     missing = [v for v in needed if v not in names]
     return (not missing and ntracks > 0), (f"variables {missing} are missing" if missing else f"{ntracks} robust MCS tracks")
 

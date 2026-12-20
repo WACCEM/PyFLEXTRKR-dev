@@ -13,8 +13,8 @@ row tables as input (the output of matchtbpf_rows) and as output. The definition
 
 With track_idc: True (definition radar) the tables also hold isolated deep convection (IDC, track_type 2 of identifymcs_tb_rows): a
 track with a convective core and a PF at the same time for at least idc_pf_durationthresh hours (idc_periods). An MCS from Tb that fails the
-radar test is tested as IDC too. Track variables: track_type (1 MCS, 2 IDC) and idc_source (0 for an MCS, 1 for IDC from Tb, 2 for an MCS
-from Tb that failed the radar MCS test).
+radar test is tested as IDC too. Track variables: track_type (1 MCS, 2 IDC), idc_source (0 for an MCS, 1 for IDC from Tb, 2 for an MCS
+from Tb that failed the radar MCS test) and mcs_number (1, 2, 3, ... for the MCS in the order of the tracks, 0 for IDC, as in identifymcs_radar).
 
 The tests of the two dense steps are applied to the flat arrays of every track (one position for every valid (track, time) entry of
 every track), expression by expression as in the dense modules, so the result is that of the dense step including its behaviour for
@@ -32,6 +32,7 @@ import warnings
 
 import numpy as np
 
+from pyflextrkr.identifymcs_radar import number_mcs_tracks
 from pyflextrkr.identifymcs_tb_rows import TRACK_TYPE_IDC, TRACK_TYPE_MCS
 from pyflextrkr.rowstats import TableBuilder, gather_index, read_tables, subset_tracks, write_rows
 
@@ -376,6 +377,9 @@ def define_robust_mcs_pf_rows(config):
         builder.add_track_var("idc_source", idc_source[trackid_mcs], {
             "long_name": "Where the type comes from: 0 = MCS, 1 = IDC from Tb, 2 = IDC that is an MCS from Tb but failed the radar MCS test",
             "units": "unitless"})
+        builder.add_track_var("mcs_number", number_mcs_tracks(track_type[trackid_mcs] == TRACK_TYPE_MCS), {
+            "long_name": "Sequential number of the MCS tracks of this file (1, 2, 3, ... in the order of the tracks, tracks with track_type = 1); "
+                         "0 = not an MCS", "units": "unitless", "_FillValue": 0})
         builder.add_entry_var("idc_status", np.where((idc_status & np.repeat(is_idc, duration))[index], 1, fillval).astype(np.int64), {
             "long_name": "Times with a convective core and a PF of an IDC track. 1 = Yes", "units": "unitless", "_FillValue": fillval},
             fill=fillval)

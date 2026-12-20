@@ -348,12 +348,14 @@ def map_feature(
             name: xr.DataArray(arr, coords=coords, dims=dims_keep, attrs=dict(class_attrs[name], units="unitless", _FillValue=fillval))
             for name, arr in class_maps.items()
         }
-        if mcsnumber_map is not None:
-            mcsnumber_map = xr.DataArray(mcsnumber_map, coords=coords, dims=dims_keep, attrs={
-                "long_name": "MCS number: the sequential number of the MCS track (mcs_number of the statistics file)",
-                "units": "unitless", "_FillValue": 0,
-                "comments": "The number of the MCS track on its mask (own feature and the merge/split fragments folded into it, "
-                            "the extent of cloudtracknumber); 0 (the _FillValue) elsewhere."})
+
+    # Map of the MCS number (radar features, Tb + PF with radar)
+    if mcsnumber_map is not None:
+        mcsnumber_map = xr.DataArray(mcsnumber_map, coords=coords, dims=dims_keep, attrs={
+            "long_name": "MCS number: the sequential number of the MCS track (mcs_number of the statistics file)",
+            "units": "unitless", "_FillValue": 0,
+            "comments": "The number of the MCS track on its mask (own feature and the merge/split fragments folded into it, "
+                        "the extent of cloudtracknumber); 0 (the _FillValue) elsewhere."})
 
     if "tb_pf" in feature_type and config.get("track_idc", False):
         tracktype_map = xr.DataArray(np.maximum(class_maps["track_class"], 0), coords=coords, dims=dims_keep, attrs={
@@ -376,6 +378,8 @@ def map_feature(
         ds_out = ds_out.assign(pcptracknumber=pcptrackmap)
         if config.get("track_idc", False):
             ds_out = ds_out.assign(track_type=tracktype_map)
+        if mcsnumber_map is not None:
+            ds_out = ds_out.assign(mcs_number=mcsnumber_map)
     if "radar3d" in feature_type:
         ds_out = ds_out.assign(dbztracknumber=dbztrackmap)
     if feature_type == "radar_feature":
