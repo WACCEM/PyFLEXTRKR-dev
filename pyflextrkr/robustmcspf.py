@@ -37,7 +37,6 @@ def define_robust_mcs_pf(config):
     times_dimname = config["times_dimname"]
     pf_dimname = config["pf_dimname"]
 
-    np.set_printoptions(threshold=np.inf)
     logger = logging.getLogger(__name__)
     logger.info("Identifying robust MCS based on PF statistics")
 

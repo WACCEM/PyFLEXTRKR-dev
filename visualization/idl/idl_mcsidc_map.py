@@ -398,6 +398,8 @@ def plot_map(pixel_dict, plot_info, map_info, track_dict):
     # reflectivity (no echo, <= the lowest level, is not drawn), with the tracks
     setup_map_axes(ax2, proj, data_proj, map_info, plot_info, ext_lon0, ext_lon1, titles['var2_title'])
     tn_cmap = plt.get_cmap(cmaps['tn_cmap'])
+    # (a long period can have more MCS than the colormap has colors: use as many colors as there are levels)
+    tn_cmap = tn_cmap.resampled(len(levels['tn_levels'])) if len(levels['tn_levels']) > tn_cmap.N else tn_cmap
     tn_norm = mpl.colors.BoundaryNorm(levels['tn_levels'], ncolors=tn_cmap.N, clip=True)
     ax2.pcolormesh(lon, lat, np.ma.masked_invalid(pixel_dict['mcs_mask']), norm=tn_norm, cmap=tn_cmap, transform=data_proj,
                    zorder=Z_MASK, alpha=plot_info.get('tn_alpha', 0.7))

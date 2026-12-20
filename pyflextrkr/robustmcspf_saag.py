@@ -37,7 +37,6 @@ def define_robust_mcs_pf(config):
     heavy_rainrate_thresh = config["heavy_rainrate_thresh"]
     mcs_volrain_duration_thresh = config["mcs_volrain_duration_thresh"]
 
-    np.set_printoptions(threshold=np.inf)
     logger = logging.getLogger(__name__)
     logger.info("Identifying robust MCS based on PF statistics")
 

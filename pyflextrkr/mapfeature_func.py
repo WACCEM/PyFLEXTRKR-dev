@@ -84,18 +84,20 @@ def map_feature(
     x_dimname = "lon"
     fillval = config.get("fillval", -9999)
 
-    np.set_printoptions(threshold=np.inf)
     logger = logging.getLogger(__name__)
 
     #########################################################################
     # Get cloudid file associated with this time
     file_datetime = time.strftime("%Y%m%d_%H%M%S", time.gmtime(np.copy(filebasetime)))
     # Load cloudid data
-    ds_in = xr.open_dataset(
+    # All variables are read (they are copied to the output) and the file is closed at once: a file that is left open is closed later by Python's
+    # garbage collection, which can leave a netCDF lock of xarray locked while this worker writes a file (the task then waits for ever)
+    with xr.open_dataset(
         cloudid_filename,
         decode_times=False,
         mask_and_scale=False
-    )
+    ) as ds_file:
+        ds_in = ds_file.load()
     # Get data dimensions
     ny = ds_in.sizes[y_dimname]
     nx = ds_in.sizes[x_dimname]

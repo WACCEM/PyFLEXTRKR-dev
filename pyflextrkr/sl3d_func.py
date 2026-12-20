@@ -92,6 +92,12 @@ def run_sl3d(ds, config):
             keep = keep | np.isin(refl3d_class.data, noecho_values)
         refl3d_class = refl3d_class.where(keep)
     reflArray = refl3d_class.data
+    # Optional: the value [dBZ] of observed pixels without echo in the background of the peakedness test (default None: they are left
+    # out of the background). Only the background: they are no echo in all the other tests, and unobserved pixels stay missing
+    noecho_fill = config.get('sl3d_noecho_fill', None)
+    if noecho_fill is not None and noecho_as_value:
+        raise ValueError("sl3d_noecho_fill and sl3d_noecho_as_value: True exclude each other")
+    noecho = observed & ~np.isfinite(reflArray) if noecho_fill is not None else None
 
     # Replace missing melting level height (default -2., consistent with IDL version)
     meltinglevelheight[np.isnan(meltinglevelheight)] = sl3d_params(config)['sl3d_meltlevel_fill']
@@ -136,6 +142,7 @@ def run_sl3d(ds, config):
         # 'necho': Nradecho,
         'Z_H': Z_H,
         'Analysis_month': Analysis_month,
+        'noecho': noecho,
     }
 
     # Perform SL3D classification
@@ -323,7 +330,7 @@ def background_halfwidth(lon2d, lat2d, config, params):
     return hy, hx
 
 
-def nanmedian_at_echo(field, hy, hx, chunk=200000):
+def nanmedian_at_echo(field, hy, hx, chunk=200000, box_field=None):
     """
     Median of the valid values in a box around every valid pixel of a 2D field (missing data are ignored).
 
@@ -336,11 +343,14 @@ def nanmedian_at_echo(field, hy, hx, chunk=200000):
             Half width of the box [pixels] for every row.
         chunk: int (default: 200000)
             Number of pixels calculated at once (limits the memory).
+        box_field: np.array [y, x] (default: None)
+            Field whose values in the box are used (e.g. field with a value where there is no echo); None: field itself.
 
     Returns:
         background: np.array [y, x]
             Median, NaN where the field is missing.
     """
+    box_field = field if box_field is None else box_field
     background = np.full(field.shape, np.nan, dtype=field.dtype)
     yidx, xidx = np.nonzero(np.isfinite(field))
     # Loop over the distinct box sizes (a few latitude bands)
@@ -350,7 +360,7 @@ def nanmedian_at_echo(field, hy, hx, chunk=200000):
         if len(yb) == 0:
             continue
         # View of the box around every pixel; outside of the domain is missing
-        padded = np.pad(field, ((by, by), (bx, bx)), constant_values=np.nan)
+        padded = np.pad(box_field, ((by, by), (bx, bx)), constant_values=np.nan)
         windows = np.lib.stride_tricks.sliding_window_view(padded, (2 * by + 1, 2 * bx + 1))
         # Loop over chunks of pixels
         for i in range(0, len(yb), chunk):
@@ -394,7 +404,8 @@ def gridrad_sl3d(data, config, **kwargs):
 
     Args:
         data: dictionary
-            Dictionary containing input variables
+            Dictionary containing input variables. Optional: noecho, a bool array [z, y, x] of the observed pixels without echo, which
+            have the value sl3d_noecho_fill in the background of the peakedness test
         config: dictionary
             Dictionary containing config parameters (see sl3d_params)
         zmelt: float, or np.array (1D or 2D), optional
@@ -458,11 +469,14 @@ def gridrad_sl3d(data, config, **kwargs):
     depth_peak = np.zeros((ny, nx))
     # Loop over the levels of the peakedness layer
     for k in range(0, kpeak + 1):
+        # Values in the box: the echo, and optionally a low reflectivity where the radar observes no echo
+        noecho = data.get('noecho', None)
+        box_field = refl[k] if noecho is None else np.where(noecho[k] & ~finite[k], refl.dtype.type(config['sl3d_noecho_fill']), refl[k])
         # Background reflectivity: median in the box
         if params['sl3d_background_method'] == 'nanmedian':
-            background = nanmedian_at_echo(refl[k], hy, hx)
+            background = nanmedian_at_echo(refl[k], hy, hx, box_field=box_field)
         else:
-            background = ndimage.median_filter(refl[k], size=2 * int(hx[0]) + 1)
+            background = ndimage.median_filter(box_field, size=2 * int(hx[0]) + 1)
         # Peakedness threshold decreases with reflectivity
         thresh = np.maximum(params['sl3d_peakedness_max'] - refl[k]**2 / params['sl3d_peakedness_coef'], params['sl3d_peakedness_min'])
         with np.errstate(invalid='ignore'):

@@ -22,7 +22,11 @@ For every type x (mcs, and idc with track_idc: True), hours and amounts are thos
     x_initiation_ccs                                  CCS at the first time of the tracks that did not start from a split
     mcs_genesis_ccs, mcs_speed_mcsstage_mean, ...     CCS at the first hour / movement at the hours of the robust MCS status
 
-and precipitation, precipitation_count for all the rain. Differences from the old scripts: a track that lives in two months is counted in
+and precipitation, precipitation_count for all the rain.
+
+monthly_stats_level: 'basic' makes only the amounts and the counts: precipitation, precipitation_count, and for every type x_precipitation,
+x_precipitation_count, x_cloud_count, x_pf_count, x_number_ccs, x_number_pf. It reads three variables of the pixel files instead of five and
+does not need the statistics of the tracks at every hour. Differences from the old scripts: a track that lives in two months is counted in
 both (with its hours in each), not in the month of its first time; and the mean speed is divided by the hours that have a speed (the old
 scripts divide by all the PF hours, which makes the mean too small where some hours have no speed).
 
@@ -163,7 +167,29 @@ def read_track_statistics(config):
     return tracks, entries
 
 
-def map_names(type_name, entries, has_sl3d):
+def stats_level(config):
+    """
+    How many maps are made (config monthly_stats_level).
+
+    Args:
+        config: dictionary
+            monthly_stats_level: string (default: 'all'), 'all' for every map, 'basic' for the precipitation amounts, the hours with rain, with a
+            CCS and with a PF, and the number of tracks whose CCS / PF passed.
+
+    Returns:
+        basic: bool
+            True for 'basic'.
+
+    Raises:
+        ValueError: another value.
+    """
+    level = config.get("monthly_stats_level", "all")
+    if level not in ("all", "basic"):
+        raise ValueError(f"monthly_stats_level must be 'all' or 'basic', not {level!r}")
+    return level == "basic"
+
+
+def map_names(type_name, entries, has_sl3d, basic=False):
     """
     The accumulated maps of one type: sums over the hours, and the numbers of hours they are divided by.
 
@@ -174,11 +200,16 @@ def map_names(type_name, entries, has_sl3d):
             The statistics that are available (keys of read_track_statistics).
         has_sl3d: bool
             The pixel files have the SL3D class.
+        basic: bool (default: False)
+            Only the rain amounts and the hours (stats_level).
 
     Returns:
         names: list of strings
     """
-    names = ["precipitation", "precipitation_count", "cloud_count", "pf_count", "tb_sum", "tb_count", "initiation_ccs"]
+    names = ["precipitation", "precipitation_count", "cloud_count", "pf_count"]
+    if basic:
+        return names
+    names += ["tb_sum", "tb_count", "initiation_ccs"]
     names += ["conv_precipitation", "strat_precipitation"] if has_sl3d else []
     # (a sum and a count for every statistic: hours without a value are not part of its mean)
     names += [f"{s}_{what}" for s in (*CCS_STATS, *PF_STATS) if s in entries for what in ("sum", "count")]
@@ -191,7 +222,7 @@ def map_names(type_name, entries, has_sl3d):
     return names
 
 
-def accumulate_files(files, file_entries, track_type, type_names, pcp_thresh):
+def accumulate_files(files, file_entries, track_type, type_names, pcp_thresh, basic=False):
     """
     The sums over some pixel files (one Dask task; every file is read once).
 
@@ -199,13 +230,15 @@ def accumulate_files(files, file_entries, track_type, type_names, pcp_thresh):
         files: list of strings
             Pixel-level files.
         file_entries: list of dictionaries
-            For every file the statistics of its tracks: 'track' (0-based) and the other keys of read_track_statistics.
+            For every file the statistics of its tracks: 'track' (0-based) and the other keys of read_track_statistics (not used with basic).
         track_type: int8 array [ntracks]
             1 MCS, 2 IDC.
         type_names: dictionary
             {type number: name}, e.g. {1: 'mcs', 2: 'idc'}.
         pcp_thresh: float
             Rain above this [mm/h] counts as rain.
+        basic: bool (default: False)
+            Only the rain amounts, the hours and the swaths (stats_level): Tb and SL3D are not read.
 
     Returns:
         maps: dictionary of float32 arrays [y, x]
@@ -221,14 +254,14 @@ def accumulate_files(files, file_entries, track_type, type_names, pcp_thresh):
             cloud = ds["cloudtracknumber"].values.ravel()
             pf = ds["pcptracknumber"].values.ravel()
             rain = ds["precipitation"].values.ravel()
-            tb = ds["tb"].values.ravel()
-            sl3d = ds["sl3d"].values.ravel() if "sl3d" in ds else None
+            tb = None if basic else ds["tb"].values.ravel()
+            sl3d = ds["sl3d"].values.ravel() if "sl3d" in ds and not basic else None
             shape = (ds.sizes["lat"], ds.sizes["lon"])
         npix = cloud.size
         if not maps:
             # The maps of every type and of all the rain
             for code, name in type_names.items():
-                maps.update({f"{name}_{m}": np.zeros(npix, np.float32) for m in map_names(name, stats, sl3d is not None)})
+                maps.update({f"{name}_{m}": np.zeros(npix, np.float32) for m in map_names(name, stats, sl3d is not None, basic)})
             maps.update(precipitation=np.zeros(npix, np.float32), precipitation_count=np.zeros(npix, np.float32))
 
         # All the rain (missing and negative values are no rain)
@@ -246,7 +279,8 @@ def accumulate_files(files, file_entries, track_type, type_names, pcp_thresh):
         pairs["pf"].append((track * npix + in_ccs)[is_pf])
         # Position of the statistics of the track of every pixel (-1: the track has none at this time)
         position_of = np.full(ntracks, -1, dtype=np.int64)
-        position_of[stats["track"]] = np.arange(len(stats["track"]))
+        if not basic:
+            position_of[stats["track"]] = np.arange(len(stats["track"]))
         position = position_of[track]
 
         # Loop over the types: add this hour to the maps of the type
@@ -261,6 +295,8 @@ def accumulate_files(files, file_entries, track_type, type_names, pcp_thresh):
             wet = raining[pix]
             maps[f"{name}_precipitation"][pix[wet]] += rain[pix[wet]]
             maps[f"{name}_precipitation_count"][pix[wet]] += 1
+            if basic:
+                continue
             good = np.isfinite(tb[pix])
             maps[f"{name}_tb_sum"][pix[good]] += tb[pix[good]]
             maps[f"{name}_tb_count"][pix[good]] += 1
@@ -379,11 +415,12 @@ def compute_monthly_stats(config, year, month, tracks, entries):
     Args:
         config: dictionary
             Loaded config. monthly_pcp_thresh: float (default: 0.01), rain above this [mm/h] counts as rain (as in the IDL MCS-IDC data);
-            monthly_files_per_task: int (default: 48), pixel files that one task reads; track_idc, run_parallel, match_pixel_dt_thresh.
+            monthly_stats_level: string (default: 'all'), see stats_level; monthly_files_per_task: int (default: 16), pixel files that one
+            task reads (smaller: more workers share a month); track_idc, run_parallel, match_pixel_dt_thresh.
         year, month: int
             Calendar month.
         tracks, entries: dictionaries
-            Track statistics (read_track_statistics).
+            Track statistics (read_track_statistics); entries are not used with monthly_stats_level: 'basic'.
 
     Returns:
         outfile: string or None
@@ -398,6 +435,7 @@ def compute_monthly_stats(config, year, month, tracks, entries):
     dt_hours = time_resolution_hours(config)
     check_time_step(files, dt_hours)
     pcp_thresh = config.get("monthly_pcp_thresh", 0.01)
+    basic = stats_level(config)
     type_names = {TRACK_TYPE_MCS: "mcs"}
     if config.get("track_idc", False):
         type_names[TRACK_TYPE_IDC] = "idc"
@@ -405,26 +443,29 @@ def compute_monthly_stats(config, year, month, tracks, entries):
     #########################################################################
     # The statistics of the tracks of every file, and the sums over the files
     #########################################################################
-    entry_of_file = match_pairs_to_files(entries["base_time"][None, :], file_times(files), config["match_pixel_dt_thresh"])
-    # A track starts (initiation) at its first time if it did not split from another one
-    started = np.where(entries["first"] & ~tracks["from_split"][entries["track"]], 1.0, np.nan).astype(np.float32)
-    columns = {k: v for k, v in entries.items() if k not in ("base_time", "first", "genesis")}
-    columns["started"] = started
-    if "genesis" in entries:
-        columns["genesis"] = np.where(entries["genesis"], 1.0, np.nan).astype(np.float32)
+    columns = {}
+    if not basic:
+        entry_of_file = match_pairs_to_files(entries["base_time"][None, :], file_times(files), config["match_pixel_dt_thresh"])
+        # A track starts (initiation) at its first time if it did not split from another one
+        started = np.where(entries["first"] & ~tracks["from_split"][entries["track"]], 1.0, np.nan).astype(np.float32)
+        columns = {k: v for k, v in entries.items() if k not in ("base_time", "first", "genesis")}
+        columns["started"] = started
+        if "genesis" in entries:
+            columns["genesis"] = np.where(entries["genesis"], 1.0, np.nan).astype(np.float32)
     # Loop over blocks of files: one task each
-    nblock = int(config.get("monthly_files_per_task", 48))
+    nblock = int(config.get("monthly_files_per_task", 16))
     run_parallel = config.get("run_parallel", 0)
     results = []
     for i in range(0, len(files), nblock):
-        stats = [{k: v[entry_of_file[j][1]] for k, v in columns.items()} for j in range(i, min(i + nblock, len(files)))]
-        args = (files[i:i + nblock], stats, tracks["type"], type_names, pcp_thresh)
+        stats = [{k: v[entry_of_file[j][1]] for k, v in columns.items()} if columns else {} for j in range(i, min(i + nblock, len(files)))]
+        args = (files[i:i + nblock], stats, tracks["type"], type_names, pcp_thresh, basic)
         results.append(dask.delayed(accumulate_files)(*args) if run_parallel >= 1 else accumulate_files(*args))
     # Add the results two by two, so that the workers share the additions
     add = dask.delayed(add_results) if run_parallel >= 1 else add_results
     while len(results) > 1:
         results = [add(*results[i:i + 2]) if len(results[i:i + 2]) == 2 else results[i] for i in range(0, len(results), 2)]
     maps, swaths = dask.compute(results[0])[0] if run_parallel >= 1 else results[0]
+    t1 = time.time()
 
     #########################################################################
     # Amounts in mm, counts in hours, means over the hours with a value
@@ -435,7 +476,7 @@ def compute_monthly_stats(config, year, month, tracks, entries):
     shape = (len(lat), len(lon))
     nc = {"precipitation": (maps["precipitation"] * dt_hours, "Total precipitation", "mm"),
           "precipitation_count": (maps["precipitation_count"] * dt_hours, f"Hours with precipitation > {pcp_thresh} mm/h", "hour")}
-    ccs_swath = swath_maps(swaths["ccs"], shape, tracks["type"], tracks["lifetime"], type_names, PERCENTILES)
+    ccs_swath = swath_maps(swaths["ccs"], shape, tracks["type"], tracks["lifetime"], type_names, None if basic else PERCENTILES)
     pf_swath = swath_maps(swaths["pf"], shape, tracks["type"], tracks["lifetime"], type_names)
     # Loop over the types: the output maps of the type
     for name in type_names.values():
@@ -449,6 +490,8 @@ def compute_monthly_stats(config, year, month, tracks, entries):
         nc[f"{name}_pf_count"] = (m("pf_count") * dt_hours, f"Hours with a {label} precipitation feature", "hour")
         nc[f"{name}_number_ccs"] = (ccs_swath[name]["number"], f"Number of {label} whose cold cloud shield passed (each track once)", "count")
         nc[f"{name}_number_pf"] = (pf_swath[name]["number"], f"Number of {label} whose precipitation feature passed (each track once)", "count")
+        if basic:
+            continue
         nc[f"{name}_lifetime_mean"] = (ccs_swath[name]["lifetime_mean"], f"Mean lifetime of the {label} that passed", "hour")
         nc[f"{name}_lifetime_pct"] = (ccs_swath[name]["lifetime_pct"], f"Percentiles of the lifetime of the {label} that passed", "hour")
         nc[f"{name}_initiation_ccs"] = (m("initiation_ccs"), f"Number of {label} cold cloud shields at the first time of the track", "count")
@@ -472,6 +515,7 @@ def compute_monthly_stats(config, year, month, tracks, entries):
     #########################################################################
     # Write the file
     #########################################################################
+    t2 = time.time()
     start = calendar.timegm(datetime.datetime(int(year), int(month), 1).timetuple())
     month_hours = calendar.monthrange(int(year), int(month))[1] * 24.0
     variables = {}
@@ -495,7 +539,8 @@ def compute_monthly_stats(config, year, month, tracks, entries):
     # (written to a temporary name, so that a killed run leaves no incomplete file with the final name)
     dsout.to_netcdf(outfile + ".tmp", unlimited_dims="time", encoding=encoding)
     os.replace(outfile + ".tmp", outfile)
-    logger.info(f"{outfile}: {len(files)} files, {time.time() - t0:.0f} s")
+    logger.info(f"{outfile}: {len(files)} files, {time.time() - t0:.0f} s (read and add up the files {t1 - t0:.1f} s, "
+                f"swath and lifetime maps {t2 - t1:.1f} s, write {time.time() - t2:.1f} s)")
     return outfile
 
 

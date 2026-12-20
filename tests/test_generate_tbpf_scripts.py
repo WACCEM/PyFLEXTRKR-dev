@@ -382,3 +382,17 @@ def test_periods_of_any_length_make_a_campaign(tmp_path):
     assert [j["name"] for j in jobs] == ["track20250822", "track20250823", "track20250824", "stats20250822_20250824"]
     stitch = [line for line in _read(jobs[-1]["script"]).splitlines() if "stitch_tracknumbers.py" in line][0]
     assert "tracknumbers_20250822.0000_20250825.0000.nc" in stitch and "tracknumbers_20250823.0000_20250824.0000.nc" in stitch
+
+
+def test_mcs_idc_template_is_the_example_and_runs_the_monthly_maps_last(tmp_path):
+    """The campaign template of the MCS-IDC tracking has the parameters of the example config; only the stats job makes the monthly maps."""
+    import yaml
+    folder = os.path.dirname(os.path.abspath(G.__file__))
+    read = lambda name: yaml.safe_load(open(os.path.join(folder, name)))
+    template, example = read("config_mcs_idc_mrms_template.yml"), read("config_mcs_idc_mrms_example.yml")
+    assert {k for k in set(template) | set(example) if template.get(k) != example.get(k)} == {"tracking_path_name", "nprocesses"}
+    jobs = G.build_campaign(G.month_range("2021-01", "2021-02"), os.path.join(folder, "config_mcs_idc_mrms_template.yml"), str(tmp_path / "c"),
+                            input_dir="/in", root_path=str(tmp_path / "out"), account="x", stats_nodes=2)
+    configs = {j["kind"]: yaml.safe_load(open(j["config"])) for j in jobs}
+    assert configs["track"]["run_monthly_stats"] is False and configs["stats"]["run_monthly_stats"] is True
+    assert jobs[-1]["kind"] == "stats" and jobs[-1]["needs"] == ["track202101", "track202102"]

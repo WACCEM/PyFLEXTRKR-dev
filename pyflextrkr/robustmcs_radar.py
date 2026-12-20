@@ -19,7 +19,6 @@ def define_robust_mcs_radar(config):
         statistics_outfile: string
             Robust MCS track statistics file name.
     """
-    np.set_printoptions(threshold=np.inf)
     logger = logging.getLogger(__name__)
     logger.info("Identifying robust MCS based on PF statistics")
 

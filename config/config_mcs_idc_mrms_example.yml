@@ -108,6 +108,8 @@ sl3d_heights: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19
 reflectivity_noecho_values: [-99.]     # flag values of "no echo" in the input (they are no reflectivity)
 sl3d_noecho_as_value: False            # True: the classification takes -99 as a reflectivity, as the IDL MRMS data does (for comparison only)
 sl3d_min_reflectivity: 0               # [dBZ] weaker echo is no echo in the classification (MRMS reports echo far below 0 dBZ), null: all the echo is used
+sl3d_noecho_fill: 0                    # [dBZ] value of observed pixels without echo (and of weaker echo) in the background of the peakedness test, as the radar
+                                       # sensitivity in the Steiner code; pixels that the radar does not observe stay missing. null: no echo is left out of the background
 echotop_gap: 1                         # number of missing levels allowed in echo-top heights
 dbz_lowlevel_asl: 2.0                  # [km] level of reflectivity_lowlevel
 dbz_lowlevel_fill_height: 3            # [km] where the radar does not observe that level (high terrain), use the next level up to this height; null: no filling
@@ -149,8 +151,8 @@ stats_format: 'rows'
 # MCS: cold cloud shield
 mcs_tb_area_thresh: 60000              # [km^2]
 mcs_tb_duration_thresh: 6              # [hour]
-mcs_tb_split_duration: 6               # [hour] tracks shorter than this are folded into the MCS they split from
-mcs_tb_merge_duration: 6               # [hour] tracks shorter than this are folded into the MCS they merge into
+mcs_tb_split_duration: 6               # [hour] tracks shorter than this are folded into the MCS they split from if they live completely within it
+mcs_tb_merge_duration: 6               # [hour] tracks shorter than this are folded into the MCS they merge into if they live completely within it
 mcs_tb_gap: 1
 # MCS: radar precipitation feature
 robustmcs_definition: 'radar'
@@ -165,8 +167,8 @@ idc_tb_duration_thresh: 1              # [hour]
 idc_core_area_thresh: 0                # [km^2] the largest convective core must be larger (0: one pixel)
 idc_pf_area_thresh: 0                  # [km^2] the largest PF must be larger (0: one pixel)
 idc_pf_durationthresh: 1               # [hour] with a convective core and a PF at the same time
-idc_tb_merge_duration: null            # [hour] tracks shorter than this are folded into the IDC they merge into, null: no folding
-idc_tb_split_duration: null            # [hour] tracks shorter than this are folded into the IDC they split from, null: no folding
+idc_tb_merge_duration: 6               # [hour] tracks shorter than this are folded into the IDC they merge into if they live completely within it, null: no folding
+idc_tb_split_duration: 6               # [hour] tracks shorter than this are folded into the IDC they split from if they live completely within it, null: no folding
 
 # Precipitation features and convective cores
 pf_rr_thres: 1.0                       # [mm/h]
@@ -189,6 +191,8 @@ max_speed_thresh: 50                   # [m/s]
 
 # Monthly statistics maps
 monthly_pcp_thresh: 0.01               # [mm/h]
+monthly_stats_level: 'all'             # 'basic': only the rain amounts, the hours with rain / CCS / PF, and the number of tracks (CCS and PF)
+monthly_files_per_task: 16             # pixel files that one Dask task reads
 
 # Output names
 feature_varname: 'feature_number'

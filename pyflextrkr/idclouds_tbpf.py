@@ -71,7 +71,6 @@ def idclouds_tbpf(
         cloudid_outfile: string
             Cloudid file name.
     """
-    np.set_printoptions(threshold=np.inf)
     logger = logging.getLogger(__name__)
     logger.debug(f"Processing {input_data}.")
 
@@ -169,7 +168,16 @@ def idclouds_tbpf(
         # Read in data
         # decode_timedelta=False suppresses FutureWarning for variables whose
         # units attribute looks timedelta-like (e.g. 'base_time' with units='seconds')
-        rawdata = xr.open_dataset(input_data, decode_timedelta=False)
+        # The file is read and closed at once: a file that is left open is closed later by Python's garbage collection, which can leave a netCDF
+        # lock of xarray locked while this worker writes a file (this task, or a later step on this worker, then waits for ever)
+        with xr.open_dataset(input_data, decode_timedelta=False) as ds_file:
+            if "radar3d" not in feature_type:
+                # Only the variables used below (SL3D reads more of them, whose names are in its own settings)
+                ir_varname = olr_varname if olr2tb is True else tb_varname
+                keep_vars = (ir_varname, pcp_varname, time_coordname, y_coordname, x_coordname, *(config.get("pass_varname") or ()),
+                             *(config.get("input_convert") or ()))
+                ds_file = ds_file[[var for var in keep_vars if var in ds_file.variables]]
+            rawdata = ds_file.load()
         # Optional: variables in separate files on the same grid, and unit conversions of the input variables
         if config.get("input_sources", None) or config.get("input_convert", None):
             rawdata = add_input_sources(rawdata, config)
@@ -277,7 +285,6 @@ def idclouds_tbpf(
     else:
         # Read Tb from data
         original_ir = rawdata[tb_varname].values
-    # rawdata.close()
 
     # Loop over each time
     ntimes = get_length(time_decode)

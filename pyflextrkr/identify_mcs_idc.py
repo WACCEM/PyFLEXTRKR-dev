@@ -44,7 +44,6 @@ def identify_mcs_idc_tb(config):
     fillval_f = np.nan
     max_trackduration = int(max(duration_range))
 
-    np.set_printoptions(threshold=np.inf)
     logger = logging.getLogger(__name__)
     logger.info("Identifying MCS and IDC based on Tb statistics")
 

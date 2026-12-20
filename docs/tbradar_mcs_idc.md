@@ -1,84 +1,376 @@
-# MCS and isolated deep convection from Tb + 3D radar
+# MCS and isolated deep convection tracking from Tb + 3D radar
 
-PyFLEXTRKR tracks mesoscale convective systems (MCS) and isolated deep convection (IDC) together from infrared brightness temperature (Tb), 3D radar reflectivity and hourly precipitation. The method follows the US MCS-IDC data of [Li et al. (2021)](https://doi.org/10.5194/essd-13-827-2021), which were made with the IDL version of FLEXTRKR.
+PyFLEXTRKR tracks mesoscale convective systems (MCS) and isolated deep convection (IDC) together, from infrared brightness temperature (Tb), 3D radar reflectivity and hourly precipitation. The method is that of the US MCS-IDC data set of
+[Li et al. (2021, ESSD)](https://doi.org/10.5194/essd-13-827-2021), which was made with the IDL version of FLEXTRKR. The radar definition of an MCS is that of [Feng et al. (2019, J. Climate)](https://doi.org/10.1175/JCLI-D-19-0137.1).
 
 ```bash
 python runscripts/run_mcs_tbpf_unified.py config.yml     # start from config/config_mcs_idc_mrms_example.yml
 ```
 
-## Steps
+For many months, [run a campaign](#many-months-a-campaign): the months are tracked at the same time and stitched.
 
-| Step | What it does for MCS + IDC |
+Contents: [Method](#method) - [Input data](#input-data) - [Config parameters](#config-parameters) - [Many months](#many-months-a-campaign) - [Output](#output) - [Differences from the IDL version](#differences-from-the-idl-version) - [Test with the IDL settings](#test-with-the-idl-settings) - [Discrepancies and errors in the IDL version](#discrepancies-and-errors-in-the-idl-version) - [Performance](#performance)
+
+## Method
+
+1. **Radar echo classification** (SL3D, [Starzec et al. 2017](https://doi.org/10.1175/MWR-D-16-0089.1)): every column with echo is convective, convective updraft, precipitating stratiform, non-precipitating stratiform or anvil.
+2. **Cold cloud shields (CCS)**: cold cores grow outward to the edge of the cold cloud. CCSs that share a coherent precipitation feature (PF) in the radar data become one.
+3. **Tracking**: CCSs that overlap between two hours are linked. Every CCS gets a track, also one that lasts a single hour.
+4. **MCS candidates**: tracks with a large CCS for several hours. Short tracks that merge into them or split from them are folded in, if they live completely within the MCS. The same is done for the other tracks ([rule](#merging-and-splitting-tracks)).
+5. **PF statistics** under the CCS: size, rain, and the convective features and their echo tops.
+6. **MCS or IDC**: a candidate that passes the radar test is an MCS. Every other track that has convection and rain at the same time is an IDC.
+7. **Outputs**: pixel-level maps with the track numbers, the movement, and monthly maps.
+
+### Merging and splitting tracks
+
+The rule is that of the radar MCS tracking (`identifymcs_radar`), with the same code:
+
+1. **Candidate**: a track shorter than 6 hours that is not an MCS and merges into, or splits from, another track.
+2. **Main track**: the track that it merges into or splits from. If that one is itself a candidate, the link is followed to the first track that is not.
+3. **Folded** only if every hour of the candidate is also an hour of the main track. Its clouds then belong to the main track.
+4. **Otherwise it stays a track of its own**, with all its hours. Nothing is cut off and no hour is lost.
+
+Example: a track splits from a 6-hour IDC after 3 hours and lives 5 hours. The IDC ends 2 hours before it, so it stays a track of 5 hours. IDL folds the 3 hours in common and keeps the last 2 hours as a track.
+
+> **To be revisited:** tracks that split from a main track and outlive it, and tracks that start before the main track that they merge into. Possible ways: fold the hours in common, as IDL does, or join the tracks of one system. The second is proposed for the radar MCS tracking (conus_tracking, `docs/mcs_identification_chains.md`).
+
+Tb+PF runs, which keep only the MCS, use an older rule: every short track with a direct link to an MCS is folded, and its hours outside the life of the MCS are not used.
+
+### Criteria
+
+| | Li et al. (2021) | Feng et al. (2019) | PyFLEXTRKR example config |
+|---|---|---|---|
+| **Cloud and tracking** | | | |
+| Cold core / cold cloud shield | Tb < 225 K / < 241 K | - / < 241 K | 225 K / 241 K |
+| Smallest CCS | 64 km² (4 pixels) | - | 64 km² |
+| CCSs joined by a shared PF | Reflectivity at 2 km, smoothed over 5 x 5 pixels, above 28 dBZ | the same idea | Composite reflectivity, 5 x 5, 28 dBZ ([why](#differences-from-the-idl-version)) |
+| Overlap to link two hours | > 50 % | > 50 % | > 50 % |
+| **MCS** | | | |
+| CCS area | > 60,000 km² | > 60,000 km² | > 60,000 km² |
+| CCS duration | **more than** 6 continuous hours | - | **at least** 6 hours |
+| PF major axis | > 100 km | > 100 km | at least 100 km |
+| Convective echo | At least 16 km² with 45 dBZ in the column and rain > 1 mm/h | 45 dBZ at any level | Convective area with 45 dBZ in the PF |
+| PF duration | More than 5 consecutive hours | At least 6 hours | More than 5 hours |
+| Merging and splitting tracks folded in | At most 5 h long | - | Shorter than 6 h and completely within the MCS |
+| **IDC** | | | |
+| CCS | At least 64 km² | - | At least 64 km² |
+| Convection and rain | Convective feature (rain > 0) and PF (rain > 1 mm/h), major axes of at least 4 km, in the same hour for at least 1 h | - | One pixel of each in the same hour, for at least 1 h |
+| **SL3D, convective if one is true** | | | |
+| Echo top | 25 dBZ at 10 km or higher | | the same |
+| Above the melting level | 45 dBZ more than 1 km above it | | the same |
+| Peakedness | Reflectivity minus the median within 12 km exceeds max(4, 10 - Z²/337.5) dB in at least 30 % of the echo below 9 km | | the same |
+
+"More than 5 hours" and "at least 6 hours" are the same for hourly data. The CCS durations are not: "more than 6" needs 7 hourly times.
+
+## Input data
+
+All the variables must be on one common grid, one time per file. They can come in one file or in several.
+
+| Variable | Config key | Units, dimensions | In the example (MRMS, 2021) |
+|---|---|---|---|
+| Brightness temperature | `tb_varname` | K, `[time, lat, lon]` | NCEP/CPC MergedIR |
+| Radar reflectivity | `reflectivity_varname` | dBZ, `[time, z, lat, lon]` | MRMS 3D mosaic, 33 levels |
+| Height of the levels | `z_coordname` | km above sea level (`input_convert` if it is in m) | `heightAboveSea` |
+| Precipitation | `pcp_varname` | mm/h, `[time, lat, lon]` | Stage IV |
+| Melting level | `meltlevel_varname` | km above sea level, `[time, lat, lon]` | ERA5; missing values become -2 km |
+| Longitude, latitude | `x_coordname`, `y_coordname` | degrees, 1D or 2D | 0.0364 degree MergedIR grid |
+
+**One combined file per time** (`clouddata_path`, `databasename`, `time_format`):
+
+```text
+MRMS_MergedIR_20210702_060000.nc      Tb, Reflectivity3D, StageIV, MeltingLevelERA5, time, lat, lon, heightAboveSea
+```
+
+**Separate files**: the main file holds the Tb, the time and the coordinates. Every other set of files is one entry of `input_sources`:
+
+```yaml
+input_sources:
+  stageiv:
+    path: '/path/StageIV/'
+    subdir_format: '%Y'                        # optional sub-folder, strftime pattern
+    filename_format: 'ST4.%Y%m%d%H_4km.nc'     # strftime pattern of the file name
+    variables: ['PCP_acc1h']
+    rename: {PCP_acc1h: StageIV}               # the name in the config (pcp_varname)
+```
+
+| Key | Use |
 |---|---|
-| `idfeature` | Reads the input, classifies the radar echo (SL3D), finds the cold cloud shields (CCS), and links clouds that share a radar precipitation feature (PF) |
-| `tracksingle`, `gettracks`, `trackstats` | Links the CCS in time. `remove_shorttracks: 0` and `duration_range: [1, ...]` keep the short tracks, which are the IDC |
-| `identifymcs` | Finds MCS candidates from the CCS area and duration, folds short tracks that merge with or split from them, and keeps the other tracks as IDC candidates |
-| `matchpf` | PF and convective core statistics under every CCS |
-| `robustmcs` | Radar test of the MCS (`robustmcs_definition: radar`) and of the IDC |
-| `mapfeature`, `speed` | Pixel-level files with the track numbers and `track_type` (1 MCS, 2 IDC), and the movement |
-| `monthly_stats` | Monthly maps (`stats/monthly/mcs_statsmap_YYYYMM.nc`) |
+| `clouddata_subdir_format` | Sub-folder of `clouddata_path`, e.g. `'%Y'` |
+| `input_convert` | Factor for a variable or coordinate, e.g. `{heightAboveSea: 0.001}` |
+| `input_fill_missing` | `True`: a variable other than the Tb and the reflectivity that a file lacks is missing at that time. Every case is logged and recorded in the attribute `missing_sources`. A name that is in none of the files stops the run |
+| `pass_varname` | Other 2D variables to copy to the pixel-level files: `{input name: output name}` |
 
-`track_idc: True` needs `stats_format: rows` (a dense `[tracks, times]` file of 100,000 tracks would be mostly empty).
+**No echo is not missing coverage.** A radar file can have a flag for "observed, no echo" (-99 in MRMS) and another for "not observed". List the no-echo flags in `reflectivity_noecho_values`. If you regrid the reflectivity yourself, do it in linear units with no echo as zero, and not in dBZ with the flag as a number ([why](#no-echo--99-dbz-in-sl3d)).
 
-## Definitions
+## Config parameters
 
-- **MCS**: the CCS is larger than `mcs_tb_area_thresh` for at least `mcs_tb_duration_thresh` hours, and the largest PF has a major axis of at least `mcs_pf_majoraxis_thresh` with convective 45-dBZ echo for more than `mcs_pf_durationthresh` hours.
-- **IDC**: any other track that has a convective core and a PF at the same time for `idc_pf_durationthresh` hours. The default is one pixel for one time step on any grid; `idc_tb_area_thresh`, `idc_core_area_thresh` and `idc_pf_area_thresh` raise it.
+[config_mcs_idc_mrms_example.yml](../config/config_mcs_idc_mrms_example.yml) has them all, with comments. The ones to think about for a new data set:
+
+### Switches
+
+| Key | Example | Meaning |
+|---|---|---|
+| `feature_type` | `tb_pf_radar3d` | Tb, precipitation and 3D radar |
+| `stats_format` | `rows` | Required: a dense `[tracks, times]` file of 100,000 tracks would be mostly empty |
+| `track_idc` | `True` | Keep the tracks that are not an MCS as IDC |
+| `robustmcs_definition` | `radar` | Radar test of the MCS |
+| `area_method` | `latlon` | True area of every pixel. `fixed`: `pixel_radius`² |
+| `remove_shorttracks`, `duration_range` | `0`, `[1, ...]` | Keep the short tracks; 70 % of the IDC last one hour |
+
+### Clouds and linking
+
+| Key | Example | Meaning |
+|---|---|---|
+| `cloudtb_core`, `cloudtb_cold` | 225, 241 | Tb of the cold core and of the edge of the CCS [K] |
+| `area_thresh`, `mincoldcorepix` | 64, 4 | Smallest CCS [km²], smallest core [pixels] |
+| `medfiltsize` | 5 | Window that fills missing Tb ([how it works](tbpf_mcs_workflow.md#missing-tb-pixels)) |
+| `miss_thresh` | 0.2 | An hour with more missing Tb is skipped |
+| `linkpf`, `linkpf_varname`, `pf_dbz_thresh`, `pf_link_area_thresh` | 1, `reflectivity_comp`, 28, 400 | Join CCSs that share a PF of at least 400 km². `reflectivity_lowlevel` uses the 2-km level, as Li et al. (2021) do |
+| `othresh`, `timegap` | 0.5, 3.1 | Overlap fraction; longest gap between two linked times [h] |
+
+### MCS
+
+| Key | Example | Meaning |
+|---|---|---|
+| `mcs_tb_area_thresh`, `mcs_tb_duration_thresh` | 60000, 6 | CCS area [km²], and for at least this long [h] |
+| `mcs_pf_majoraxis_thresh`, `mcs_pf_durationthresh` | 100, 5 | PF major axis [km] with convective 45-dBZ echo, for **more than** this long [h] |
+| `mcs_tb_merge_duration`, `mcs_tb_split_duration` | 6, 6 | Tracks shorter than this [h] that merge into / split from an MCS are folded into it, if they live completely within it |
+
+### IDC
+
+| Key | Example | Meaning |
+|---|---|---|
+| `idc_tb_area_thresh`, `idc_tb_duration_thresh` | 0, 1 | CCS area must be larger [km²], for at least this long [h] |
+| `idc_core_area_thresh`, `idc_pf_area_thresh` | 0, 0 | Area of the largest convective feature and PF must be larger [km²]; 0 means one pixel on any grid |
+| `idc_pf_durationthresh` | 1 | Hours with a convective feature and a PF at the same time |
+| `idc_tb_merge_duration`, `idc_tb_split_duration` | 6, 6 | The same for tracks that merge into / split from an IDC; null: no folding |
+
+### SL3D
+
+The thresholds of the classification, with their defaults, are in `sl3d_params` of [sl3d_func.py](../pyflextrkr/sl3d_func.py), and every one can be set in the config.
+
+| Key | Example | Meaning |
+|---|---|---|
+| `reflectivity_noecho_values` | `[-99.]` | Flags of "no echo"; they are no reflectivity in the classification (see `sl3d_noecho_fill`) |
+| `sl3d_min_reflectivity` | 0 | Weaker echo [dBZ] is left out of the classification only. MRMS reports echo far below 0 dBZ, which gives many weak "convective" pixels. On 1-3 July 2021 the value 0 halves the convective pixels (63 % of them have rain > 1 mm/h instead of 32 %), lowers the convective share of the rain from 30.9 to 29.5 %, and changes no MCS |
+| `sl3d_noecho_fill` | 0 | Value [dBZ] of the pixels that the radar observes without echo, in the background of the peakedness test only. They are no echo in every other test, and pixels that are not observed stay missing. null: they are left out of the background |
+| `background_Box`, `sl3d_window` | 12, `local` | Half width of the background box [km]; the box in pixels follows the local grid spacing |
+| `sl3d_heights` | 1-19 km | Levels to use. They can be uneven: fractions of the column are weighted by the layer thickness |
+| `dbz_lowlevel_asl`, `dbz_lowlevel_fill_height` | 2, 3 | Level of `reflectivity_lowlevel` [km]; where the terrain hides it, the next level up to 3 km |
+
+Two defaults differ from earlier PyFLEXTRKR versions and affect other configs with 3D radar: the background is the median of the valid pixels (`sl3d_background_method: nanmedian`; the earlier `scipy` filter is undefined with missing data), and the box follows the local grid spacing. `scipy` and `uniform` give the earlier behavior.
+
+## Many months: a campaign
+
+`config/generate_tbpf_mcstracking_scripts.py` writes and submits the jobs, as for the [Tb+PF workflow](tbpf_campaign_quickstart.md), with the template `config/config_mcs_idc_mrms_template.yml`:
+
+```bash
+python config/generate_tbpf_mcstracking_scripts.py -s 2021-01 -e 2021-12 -c config/config_mcs_idc_mrms_template.yml \
+    -o /path/campaign_2021 --input-dir /path/MergedIR_MRMS_combined --root-path /path/tracking_2021 \
+    --account ACCOUNT --track-time 00:45:00 --stats-time 01:30:00 --stats-nodes 2 --submit
+```
+
+- **One track job for each month** (`idfeature`, `tracksingle`, `gettracks`), all at the same time.
+- **One statistics job**, which starts only after all the track jobs have finished without an error. It stitches the months, so that a storm that crosses the end of a month stays one track, and runs the other steps.
+- **The monthly maps** are the last step of the statistics job. `run_monthly_stats: False` in the template leaves them out.
+
+Without `--submit` the files are only written. The template has the same parameters as the example config.
+
+## Output
+
+| File | Content |
+|---|---|
+| `stats/mcs_tracks_final_<dates>.rows` | Statistics of all tracks, one row per track and hour ([how to read them](rowstats_pandas.md)) |
+| `mcstracking/<dates>/mcstrack_YYYYMMDD_HHMMSS.nc` | Pixel-level maps: track numbers of the CCS and the PF, `track_type`, and the input fields |
+| `stats/monthly/mcs_statsmap_YYYYMM.nc` | Monthly maps |
 
 | Track variable | Meaning |
 |---|---|
 | `track_type` | 1 MCS, 2 IDC |
-| `idc_source` | 0 MCS, 1 IDC from its Tb, 2 large and long-lived in Tb but failed the radar test of the MCS. Leave out 2 to keep only small or short storms |
+| `idc_source` | 0 MCS; 1 IDC from its Tb; 2 large and long-lived in Tb, but it fails the radar test of the MCS. Leave out 2 to keep only small or short storms |
 
-## Input
+### Monthly maps
 
-All the variables must be on the same grid. They can be in one file per time, or in separate files:
+`run_monthly_stats: True` makes maps with `mcs_` and `idc_` versions of every variable. `monthly_stats_level` chooses how many:
 
-- **One combined file**: set `clouddata_path`, `databasename`, `time_format` and the variable names.
-- **Separate files**: the main file has the Tb and the coordinates; every other set of files is an entry of `input_sources` with its path, `strftime` file name pattern, variables and new names. The example config has both.
+| `monthly_stats_level` | Maps | One month (July 2021), 100 workers |
+|---|---|---|
+| `basic` | Rain amount and hours with rain (also for all rain), hours with a CCS and with a PF, number of tracks (CCS and PF) | 11 s |
+| `all` (default) | The same, and convective and stratiform rain, Tb, lifetime (mean, percentiles), initiation, speed, mean CCS and PF statistics | 20-22 s |
 
-| Key | Use |
-|---|---|
-| `input_convert` | Factor for a variable or coordinate, e.g. heights from m to km |
-| `input_fill_missing` | `True`: a precipitation, melting level or additional variable that a file lacks is missing data at that time. Every case is logged and recorded in the attribute `missing_sources`. A name that is in none of the files stops the run |
-| `pass_varname` | Additional 2D variables that are copied to the pixel-level files, `{input name: output name}` |
-
-## SL3D classification
-
-All the thresholds are config keys; `sl3d_params` in [`sl3d_func.py`](../pyflextrkr/sl3d_func.py) lists them with their defaults. What matters for a new data set:
-
-- **Grid spacing**: `background_Box` is in km. With `area_method: latlon` the box in pixels follows the grid spacing at every latitude.
-- **Vertical levels**: column fractions are weighted by the layer thickness and gradients are per km, so levels can be uneven. `sl3d_heights` selects levels.
-- **No echo**: list the flag values in `reflectivity_noecho_values` (-99 in MRMS). They are missing data, not a reflectivity.
-- **Weak echo**: a radar that reports echo far below 0 dBZ gets many weak "convective" pixels from the peakedness test. `sl3d_min_reflectivity` leaves out weaker echo in the classification only. The MRMS example uses 0 dBZ: on 1-3 July 2021 this halves the convective pixels (63 % of them have rain > 1 mm/h instead of 32 %), and changes the convective share of the rain from 30.9 to 29.5 % and no MCS.
-- **High terrain**: `dbz_lowlevel_fill_height` fills the low-level reflectivity from the next level up where the radar does not observe the level.
-
-Two changes affect existing configs. The background of the peakedness test is now the median of the valid pixels (`sl3d_background_method: nanmedian`), because `scipy.ndimage.median_filter` is undefined with missing data. The box now uses the local grid spacing (`sl3d_window: local`). `scipy` and `uniform` give the old behavior.
-
-## Missing Tb
-
-Missing Tb pixels get the median of the valid pixels in a `medfiltsize` window. The earlier code used `scipy.signal.medfilt2d`, which is undefined with missing data: about a quarter of the missing pixels of the MergedIR data stayed missing, and filled pixels could be several K off. This affects every Tb-based tracking, not only MCS-IDC.
-
-## Monthly maps
-
-`run_monthly_stats: True` writes one file per month, with `mcs_` and `idc_` versions of rain amount and hours (total, convective, stratiform), CCS and PF hours, swath counts, lifetime, speed, CCS and PF statistics.
-
-- **Swath count** (`number_ccs`, `number_pf`): a track counts once at a pixel, however long it stays.
-- **Speed**: the mean over the hours that have a speed (`speed_count`), total, eastward and northward. The earlier scripts divided by all PF hours, which made the mean too small.
-- **Months**: hours and amounts are those inside the calendar month. A track that lives in two months is counted in both.
+- **Number of tracks** (`number_ccs`, `number_pf`): a track counts once at a pixel, however long it stays. The PF is the rain above `pcp_thresh` under the CCS.
+- **Speed**: the mean over the hours that have a speed (`speed_count`).
+- **Months**: a track that lives in two months counts in both.
 
 ## Differences from the IDL version
 
-| Topic | IDL | PyFLEXTRKR |
+The PyFLEXTRKR numbers are from a run of 2021 without `sl3d_noecho_fill` and without folding into IDC, and with the older folding rule (direct links to an MCS, hours outside its life not used).
+
+All numbers are for 2021 with the same input, unless noted. The two agree closely: 443 MCS against 472, the same total rain, 6 % more MCS rain and 2 % less IDC rain.
+
+| Topic | IDL | PyFLEXTRKR | Why PyFLEXTRKR does it differently | Effect |
+|---|---|---|---|---|
+| Pixel area | 16 km² everywhere | True area, 10.5-14.8 km² | A pixel at 48N covers 26 % less than one at 25N | Smaller areas: the median largest CCS of an MCS is 243,000 against 275,000 km² |
+| CCS duration of an MCS | More than 6 h (7 hourly times) | At least 6 h | Consistent with the other PyFLEXTRKR workflows. 7 gives the rule of Li et al. (2021) | 32 of the 54 MCS that only PyFLEXTRKR has |
+| No echo (-99) in SL3D | A reflectivity of -99 dBZ | Missing data | [See below](#no-echo--99-dbz-in-sl3d) | 2.2 times as many convective pixels in IDL (1-3 July), more IDC, mostly in the cold season |
+| Echo below 0 dBZ | Used | Left out of the classification | Such echo is cloud, not convection | Fewer convective pixels without rain |
+| PF size | The rain area is widened by 1 pixel on every side before labeling ([where](#rules-in-the-idl-code)) | Not widened | The PF size then is the size of the rain area itself | Longer PFs in IDL: median largest major axis of an MCS 680 against 564 km |
+| Reflectivity that joins CCSs | 2 km; 3 km where 2 km is not observed | Composite (config) | As in the other PyFLEXTRKR radar configs; the 2-km level is below the terrain or the beam in the West | Small: on 1-3 July, 2 km gives 14 instead of 13 MCS and 2.6 % more IDC |
+| Short tracks that merge or split | The hours in common are folded into MCS and IDC, the rest stays a track | Folded into MCS and IDC only if completely within them ([rule](#merging-and-splitting-tracks)) | The same rule as the radar MCS tracking; a track is never cut in two | Without folding into IDC there are 14 % more IDC; MCS hardly change ([test](#test-with-the-idl-settings)) |
+| Links between two hours | Overlap of the pixels below 225 K, or of those below 241 K | Overlap of all the pixels of the cloud, with the warmer pixels that a PF added | One rule for all the pixels of a cloud | About 1.5 % more links in PyFLEXTRKR (test week) |
+| Smallest IDC | 2 pixels of convection ([why](#rules-in-the-idl-code)) | 1 pixel | Decided for this workflow: the same on any grid | Part of the difference in the number of IDC |
+| Movement speed | Shift of the center of the CCS | Shift of the radar echo, by cross-correlation | The center jumps when clouds merge or split | MCS mean 22 m/s against 13 m/s. With the IDL formula PyFLEXTRKR gives the same speed as IDL |
+| Speed of small storms | Every track of 2 hours or more | Not for echo below 20 pixels | The correlation is not reliable for a few pixels | 8 % of the IDC have a speed, 30 % in IDL |
+| Missing Tb | Mean of the valid pixels in 3 x 3 pixels, once | Median of the valid pixels in 5 x 5 pixels | [How it works](tbpf_mcs_workflow.md#missing-tb-pixels). The larger window closes larger gaps | Mean difference of the filled Tb 1.7 K |
+| PF count of the monthly maps | Rain > 0 mm/h | Rain > 1 mm/h (`pcp_thresh`) | The same PF in all the outputs | IDC counts half of those of IDL. With rain > 1 mm/h for both, they agree within 5 % (MCS) and 3 % (IDC) |
+
+[visualization/idl](../visualization/README.md) draws both data sets with the same code and stacks the frames.
+
+## Test with the IDL settings
+
+Do the settings explain the differences, or does the Python code do something else? The year 2021 was run again with every setting and rule as in the IDL code. It was run twice: with short tracks folded into MCS only, as PyFLEXTRKR does, and folded into MCS and IDC, as IDL does.
+
+| 2021 | IDL | Normal settings | IDL settings | IDL settings and IDL folding |
+|---|---|---|---|---|
+| Number of MCS | 472 | 443 | 472 | 471 |
+| Number of IDC | 101,048 | 88,660 | 115,213 | 100,727 |
+| MCS rain [km³] | 2,282 | 2,419 (+6.0 %) | 2,279 (-0.1 %) | 2,277 (-0.2 %) |
+| IDC rain [km³] | 1,994 | 1,956 (-1.9 %) | 1,987 (-0.3 %) | 1,998 (+0.2 %) |
+| MCS: median of the largest CCS [km²] | 275,200 | 243,292 | 275,200 | 274,528 |
+| MCS: median of the largest PF [km²] | 67,368 | 49,578 | 66,840 | 65,552 |
+| MCS: median of the largest core length [km] | 247 | 209 | 247 | 247 |
+| IDC: median of the largest PF [km²] | 256 | 135 | 256 | 256 |
+| IDL MCS that are also an MCS in PyFLEXTRKR | - | 403 | 470 | 469 |
+| IDL track clouds with exactly the same pixels | - | 20.6 % | 76.3 % | 93.7 % |
+| Monthly rain maps, mean correlation (MCS / IDC) | - | 0.95 / 0.92 | 0.999 / 0.997 | 0.999 / 0.997 |
+
+**The settings explain the differences.** With the IDL settings and folding, the numbers of tracks and the rain agree within 0.3 %. The way that merging and splitting tracks are folded has almost no effect on the MCS, but it changes the number of IDC by 14 %. With the speed formula of IDL, the mean MCS speed is 23.1 m/s in both.
+
+What remains: 444 of the 472 IDL MCS have the same first and last hour. About 2 % of the SL3D pixels differ, mostly at the edge of the radar coverage where IDL classifies columns without real echo. The effect of each setting on its own was not tested.
+
+The test ran on a copy of the code with the rules below. They are not options of PyFLEXTRKR.
+
+### Rules in the IDL code
+
+These rules are not in the papers, and the result depends on them. All of them were checked against the IDL files of 2021.
+
+| Step | Rule in IDL | Where |
 |---|---|---|
-| Pixel area | 16 km² everywhere | True area, 10.5-14.8 km² on the MergedIR grid (`area_method: fixed` for a constant) |
-| CCS duration of an MCS | More than 6 h, i.e. 7 hourly times | At least `mcs_tb_duration_thresh`; use 7 for the IDL rule |
-| PF of the radar test | Rain area is widened before labeling, so scattered rain becomes one long PF | Not widened |
-| No echo (-99) in SL3D | Used as a reflectivity, which changes the convective class near echo edges (2.2 times as many convective pixels on 1-3 July 2021) | Missing data. `sl3d_noecho_as_value: True` reproduces IDL for comparisons |
-| Short tracks that merge or split | Folded into MCS, and into IDC; the part of a fragment that does not overlap in time stays a separate track | Folded into MCS. Folding into IDC is an option (`idc_tb_merge_duration`, `idc_tb_split_duration`) |
-| Movement | Displacement of the CCS centroid | Cross-correlation of the reflectivity masks, not for features smaller than `min_size_thresh_for_speed` pixels |
-| PF hours in the monthly maps | Rain > 0 | Rain > `pcp_thresh` |
+| Missing Tb | Mean of the valid pixels in 3 x 3 pixels, once, not at the edge of the domain | `idclouds_core_sat.pro` |
+| Cold cores | Tb smoothed over 11 x 11 pixels (`smooth(t108, 10)` uses the next odd width). PyFLEXTRKR with 10 gives half weight to the outer pixels | `subroutine_futyan_idclouds_v4.pro` |
+| Growing the cores | All the cores grow by one ring at a time, the largest first | the same |
+| Reflectivity that joins CCSs | 2 km, or 3 km where 2 km is not observed. No echo is **-9999** in the 5 x 5 mean, so one such pixel in the box removes the PF there. Corners connect pixels (8 neighbors) | `idclouds_core_sat.pro` |
+| Pixels that a PF adds to a CCS | Only those below 261 K. PyFLEXTRKR adds them at any Tb | the same |
+| Links between two hours | More than 50 % overlap of the pixels below 225 K, **or** of those below 241 K. PyFLEXTRKR uses all the pixels of the cloud | `tracksingle_core.pro` |
+| **PF size** | The mask (convective or precipitating stratiform, rain > 1 mm/h) is **widened by 3 x 3 pixels** "to remove missing pixels and connect nearby PFs", then labeled with 8 neighbors | `match_sat_gridrad_tracks_optimization_fullback_update.pro`, lines 337 and 694 |
+| PF area | Pixels of the widened PF with convective or precipitating stratiform echo, also with rain below 1 mm/h | the same |
+| Length of a convective feature | The pixel size should enter as 1/12, but `1/12` is an integer division and gives 0. One pixel has length 0, so an IDC needs **2 pixels** of convection | `aspect_ratio.pro`, lines 98-99 |
+| Folding into IDC | Tracks of 6 hours or more take the shorter ones that merge or split, then those of 5 hours, 4 hours, and so on. Hours outside the life of the longer track stay a track | `identify_convection_sat_cloudtracks_combination.pro` |
 
-## Compare with the IDL data
+## Discrepancies and errors in the IDL version
 
-[`visualization/idl`](../visualization/README.md) draws both data sets with the same code. `make_pyflextrkr_mcsidc_animation_mrms.py` and `make_idl_mcsidc_animation_mrms.py` make the frames, and `stack_mcsidc_animations.py` puts them on top of each other and writes one mp4 per month.
+Found while porting, by comparing the IDL code, its 2021 output and the papers.
+
+### CCS duration: consistent with the paper
+
+Li et al. (2021) ask for a CCS above 60,000 km² "for more than 6 continuous hours", and the IDL code does that: the duration must be larger than 6, so a storm needs 7 hourly times. This is not an error. PyFLEXTRKR uses at least 6 hours, so it accepts storms that miss the paper's rule by one hour. Set `mcs_tb_duration_thresh: 7` to follow the paper.
+
+### No echo (-99 dBZ) in SL3D
+
+**What the paper does.** For GridRad, Li et al. (2021, section 2.1.2) regrid the reflectivity in linear units with no echo as zero, and set no echo to missing (NaN) before SL3D.
+
+**What the MRMS version does.** The value -99 stays in the data as a number. With -99 as a value, the PyFLEXTRKR code marks 97 % of the convective pixels of the IDL output on 1-3 July 2021; with -99 as missing data, 30 %. The IDL source of SL3D was not available, so this is inferred from its output. In the [test with all the IDL settings](#test-with-the-idl-settings), the two classes of convection and the precipitating stratiform agree at 98 % of the pixels (4 hours).
+
+**Why it matters.** The peakedness test compares the reflectivity Z of a pixel with a *background*: the median of the 7 x 7 pixels within 12 km at the same height. A pixel stands out if Z - background is larger than the threshold of 4 to 10 dB. Near an echo edge, more than half of the 49 pixels have no echo. If they count as -99, the median itself is -99, and any echo seems to stand out by more than 100 dB.
+
+A real column at an echo edge (28.0N, 2 July 2021, 06 UTC) with 17 dBZ rain, which IDL calls convective:
+
+| Height | Z | No-echo pixels of 49 | Background, -99 counts | Excess | Background, -99 missing | Excess | Threshold |
+|---|---|---|---|---|---|---|---|
+| 1 km | 16.9 dBZ | 30 | -99.0 dBZ | **+115.9** | 18.5 dBZ | -1.6 | 9.2 |
+| 2 km | 17.2 dBZ | 27 | -99.0 dBZ | **+116.2** | 13.6 dBZ | +3.6 | 9.1 |
+
+With missing data left out, the pixel is as strong as its surroundings and is stratiform. The error is limited by the 30 % rule: -99 also counts as echo depth, so a very shallow echo does not reach 30 % of the column. The result is a rim of false convective pixels around the echo, and 2.2 times as many convective pixels in total. This adds IDC, because one convective pixel with rain is enough for an IDC.
+
+**The same problem in the regridded input.** The combined MRMS files that PyFLEXTRKR reads were interpolated bilinearly (attribute `regrid_method`) **with -99 as a number in dBZ**. Next to an echo edge this gives mixtures such as -44 or -86 dBZ: 15 % of the values other than -99 are below -35 dBZ in the hours that were tested. The reflectivity in the IDL output has the same kind of values. `sl3d_min_reflectivity: 0` removes them from the classification, but real echo at the edge is still too weak. Regridding as in the paper (linear units, no echo = 0) would avoid this. It has not been done.
+
+### Life cycle stages
+
+`define_robust_convection_tracks_update.pro` assigns the stages of the MCS that last 8 hours or more. The paper does not use them, so they can only be compared with Feng et al. (2019) and with the comments in the code.
+
+**An indexing error makes the stages unusable.** Line 419 reads `ilength = length[i]`, where `i` counts the long MCS. It must be `length[trackid[i]]`, as for every other variable in the loop. Each MCS is therefore cut at the length of an unrelated track, often an IDC of one hour. In the 2021 file:
+
+| | 470 MCS of 8 hours or more |
+|---|---|
+| Median length, true / used by the code | 19 h / 1 h |
+| Stages that stop before the end of the track | 464 |
+| No stage after the first hour | 383 |
+| Stages that run past the end of the track | 6 |
+
+This affects `lifecycle_stage`, `lifecycle_index` and `lifecycle_complete_flag`. The tracks, their types, the rain and the maps do not use them.
+
+**Other problems in the same block**, which remain after that fix:
+
+- The genesis time is the *second* hour with a convective line above 100 km (`idxconvline[1]`), not the first as in Feng et al. (2019).
+- The mature stage starts at the *second* hour that meets its criteria (`idxsfarea[1:-1]`), and hours in between that do not meet them get no mature label.
+- There is no termination stage. Feng et al. (2019) end the MCS when its largest PF falls below 20 km; the comments in the code list five stages, but the code assigns four, and the last one is "dissipate".
+
+PyFLEXTRKR does not write life cycle stages for this workflow.
+
+### PF count of the monthly maps
+
+`MCS_PF_event_count` and `IDC_PF_event_count` count the pixels with any rain (`pcptracknumber0`, above 0 mm/h), not the PFs of the method (above 1 mm/h). Recomputing July 2021 from the pixel-level files shows this: with rain above 0 the counts are the same at 99.98 % of the pixels or more, with rain above 1 at 48 % (IDC) and 72 % (MCS).
+
+### Smoothing of the reflectivity that joins clouds
+
+Feng et al. (2019) smooth the 2-km reflectivity in linear units before the 28-dBZ test. The IDL code averages the dBZ values (`smooth(dbz, ...)`), and PyFLEXTRKR does the same, with values below 0 dBZ set to 0. The dBZ average is lower where the echo varies strongly, so fewer clouds are joined than with the published method. The effect has not been measured.
+
+## Performance
+
+**A year takes 27 minutes of compute time and 1.6 node-hours as a [campaign](#many-months-a-campaign).** This is 2021 with the example config: 8,742 hours, 1621 x 714 pixels, 33 input levels, 440 MCS and 91,448 IDC. The campaign had 12 track jobs on one Perlmutter CPU node each (128 cores), which can all run at the same time, and then one statistics job on 2 nodes. Waits in the queue are not counted. They can be much longer than the jobs (here up to 6 hours).
+
+![The 2021 campaign by step](https://github.com/FlexTRKR/PyFLEXTRKR/releases/download/docs-assets/perf_tbpf_mcs_idc_2021_campaign.png)
+
+*Time and node-hours of every step: the track jobs, the statistics job, and the monthly maps at its end.*
+
+![The 2021 campaign in compute time](https://github.com/FlexTRKR/PyFLEXTRKR/releases/download/docs-assets/perf_tbpf_mcs_idc_2021_timeline.png)
+
+*The jobs in compute time, without the waits in the queue.*
+
+![Node-hours of each step](https://github.com/FlexTRKR/PyFLEXTRKR/releases/download/docs-assets/perf_tbpf_mcs_idc_2021_steps.png)
+
+*Left: the cost of each step. Right: the time of the track-job steps in each month.*
+
+The same year in one job, on one node with 100 workers, gives identical track tables:
+
+| Step | Campaign [min] | One job [min] |
+|---|---|---|
+| `idfeature` (SL3D and clouds) | 2.4 for each month | 25.0 |
+| `tracksingle` | 0.8 for each month | 9.2 |
+| `gettracks` | 0.4 for each month | 4.3 |
+| Start and stitching of the statistics job | 1.1 | - |
+| `trackstats` | 4.7 | 5.4 |
+| `identifymcs` | 2.5 | 2.7 |
+| `matchpf` | 3.2 | 3.9 |
+| `robustmcs` | 0.2 | 0.2 |
+| `mapfeature` | 6.5 | 13.2 |
+| `speed` | 0.9 | 1.4 |
+| `monthly_stats`, all maps | 2.9 | 3.0 |
+| **Compute time** | **27**, with the start and end of the jobs | **68**, steps only |
+| **Node-hours** | **1.6** | **1.1** |
+
+- **The campaign is 2.5 times faster and costs about 40 % more node-hours.** Part of the extra cost is the second node, which waits during the serial steps (`identifymcs`, `robustmcs`), and the start of 13 jobs.
+- **One job is enough for a short period.** The campaign pays off for long ones.
+- **The figures** come from `Analysis/collect_campaign_performance.py` and `Analysis/make_performance_tbpf_figures.py`, as for the [Tb+PF workflow](performance_tbpf.md).
+
+**Monthly maps.** Most of the time is reading and adding up the pixel-level files. July 2021, one node shared with other work:
+
+| | Read and add up | Swaths and lifetime | Write | Total |
+|---|---|---|---|---|
+| `all`, 48 files per task (earlier default) | 31.8 s | 0.8 s | 5.0 s | 38 s |
+| `all`, 16 files per task (default now) | 16.4 s | 0.9 s | 4.9 s | 22 s |
+| `basic`, 16 files per task | 9.8 s | 0.2 s | 1.0 s | 11 s |
+
+`monthly_files_per_task` sets the size of a task. The number of tracks and the lifetime percentiles cost less than 1 second.
+
+**A run that stopped for hours in `monthly_stats`.** The first run of 2021 finished January and then did nothing until the node time was used up. The cause was `np.set_printoptions(threshold=np.inf)` in several steps. With it, every text made from an array has all the values. Dask writes a whole data buffer into an error message that it catches itself, which then takes hours. The setting is removed from all the active modules, and a test keeps it out (`tests/test_no_print_options.py`). Without it, `trackstats` to `monthly_stats` ran through for the whole year in one job.

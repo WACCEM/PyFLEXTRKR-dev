@@ -538,6 +538,43 @@ tracked twice with the same config: with this step (`conserve`: every 0.1 degree
 The means and totals agree within 1 %. The interpolated fields keep the point values of the 3 km grid, so their rain is more intense and their PFs smaller. The rain rates, PF sizes and speeds of two
 data sets can therefore only be compared when both were remapped with the same method; `conserve` is the default.
 
+## Missing Tb pixels
+
+Satellite Tb has gaps of one or a few pixels, and they would cut holes into the cold cloud shields. `idfeature` fills them before it finds the clouds (`fill_missing_median` in
+[idclouds_tbpf.py](../pyflextrkr/idclouds_tbpf.py)):
+
+1. Tb outside `absolutetb_threshs` becomes missing, so unphysical values are replaced too and never enter a median.
+2. Every missing pixel gets the **median of the valid pixels** in a window of `medfiltsize` x `medfiltsize` pixels around it (default 5). Missing pixels in the window are left out, not counted as a number. The outside of the
+   domain is also missing, so the window only gets smaller at the edges.
+3. Pixels with a valid Tb do not change. All medians come from the original field, so a filled pixel is never used to fill another one.
+4. A pixel stays missing only if its window has no valid pixel: a gap closes by 2 pixels from its edge with the default window, and its inside stays missing.
+5. The frame is skipped if the missing fraction that is left is not below `miss_thresh`.
+
+Example, with the center pixel missing (`-` is missing). The median of the 18 valid pixels is 227 K:
+
+```text
+231 229  -  226 225
+230  -  227  -  224
+229 228 [-] 225  -
+230  -  226 224 223
+231 229 227  -  222
+```
+
+**What was wrong before.** The earlier code took the median with `scipy.signal.medfilt2d`, whose result is undefined when a window contains NaN, because NaN does not sort like a number. In the example it gives 229 K. It often
+returned NaN although most of the window was valid, which left the scattered missing pixels in the output.
+
+Test with 24 hours of the MergedIR Tb over the US, spread over 2021 (2.2 % of the pixels are missing). For the error, valid pixels were hidden in the same pattern as the real gaps and compared with their true Tb:
+
+| | median of the valid pixels | `medfilt2d` before |
+|---|---|---|
+| missing pixels that stay missing | 0 % | 23 % |
+| hidden pixels that are not filled | 0 % | 30 % |
+| mean absolute error of the filled pixels | 1.9 K | 2.1 K |
+| mean error | +0.1 K | 0.0 K |
+
+The largest errors are at sharp cloud edges, where no median can know the missing value. The change affects every Tb-based tracking with missing pixels, so a rerun gives slightly different clouds than an older run. Data without
+missing pixels, such as most model output, give the same result as before.
+
 ## Reading the outputs
 
 `pyflextrkr.rowstats.load_trackstats` is a drop-in for `xarray.open_dataset` on the statistics files: the same call reads a dense netCDF file and a row folder (and the `.nc` name of a
@@ -767,6 +804,7 @@ the year of the pixel table is 0.015 % above the sum of the 12 monthly maps unti
 | `speed_max_nan_pair_fraction` | `0.05` (a config without the key or with `null`: 0.05) | the largest share of the measured feature pairs (a track in two pixel files) that may have no measurable movement before `speed` stops with an error. A pair has none when the track occupies a single row or column of the grid in both files (empty bounding box) or when the largest values of the correlation map are tied (no pixel above its 99.5 % quantile, e.g. a field that is constant over blocks of pixels, as in the E3SM output regridded from 25 / 100 km): no correlation peak, its movement is NaN, it is logged, and the counts are the attributes `speed_pairs_measured` and `speed_pairs_without_movement` of the final statistics (and of the dense file). `0`: stop if any pair has none; `1`: never stop; a value outside 0 - 1 stops the step at its start. Before this key such a pair stopped the step with an `IndexError` (np.quantile of the empty correlation map). The tied maximum was a silent case before 2026-11-17: the pair got a huge lag (cast of NaN to int) that `max_speed_thresh` removed and the filter interpolated, with a direction of exactly 45 degrees (0.05 % of the measured pairs in the E3SM ne30 year at 2 mm/h, none at 10 mm/h) |
 | `run_remap`, `remap` | `False`, a block | remap the raw model output first ([The remap step](#the-remap-step)) |
 | `run_preprocess`, `run_remap_healpix`, `run_regrid_mask` | `False` | the optional steps of the WRF and HEALPix workflows (no output check: they run when their flag is on and are never skipped) |
+| `medfiltsize`, `absolutetb_threshs` | `5`, `[160, 330]` | window [pixels] of the median that fills missing Tb, and the valid range of Tb [K] ([Missing Tb pixels](#missing-tb-pixels)) |
 | `miss_thresh` | `0.4` | frames with a missing fraction above it are skipped (no cloudid file) |
 | `calendar` | `noleap` (E3SM template), `standard` (IMERG template); no key or `null` = `standard` | the calendar of the data ([Leap years](#leap-years-and-the-calendar-of-the-data)): `noleap` for a model without a 29 February; any other value stops the run at the start |
 

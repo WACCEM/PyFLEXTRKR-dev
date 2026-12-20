@@ -24,7 +24,7 @@ Identifies convective cloud objects from infrared brightness temperature (+ opti
 | 5 | `scipy.ndimage.label` | `_grow_edt` helper, only if `growth_method == "edt"` (line 589) | Labels 8-connected components of the "valid" mask so distance-based growth stays confined per region. |
 | 6 | `scipy.ndimage.distance_transform_edt` | `_grow_edt` helper, only if `growth_method == "edt"` (lines 626-628) | Euclidean distance transform with `return_indices=True` from non-seed pixels to the nearest core seed — a Voronoi-style nearest-seed growth from cores to the secondary threshold. |
 | 7 | `scipy.ndimage.label` | `label_and_grow_features` main function (line 241) | Labels connected components of isolated secondary/core pixels not already grown from a core, as standalone candidate features. |
-| 8 | `scipy.ndimage.label` | `label_and_grow_features` main function, fallback when no cores exist (line 318) | Labels connected components of the raw secondary mask directly. |
+| 8 | `scipy.ndimage.label` | `label_and_grow_features` main function, fallback when no cores exist (line 318) | Labels connected components of the raw secondary and core masks together (without a smoothed core, the few pixels beyond the core threshold still belong to the feature). |
 | 9 | `scipy.ndimage.generate_binary_structure` | `_expand_tertiary` helper, only if `expand_to_tertiary == 1` (line 724) | Builds a cross-shaped, one-connectivity structuring element for single-pixel dilation. |
 | 10 | `scipy.ndimage.binary_dilation` | `_expand_tertiary` helper, only if `expand_to_tertiary == 1` (lines 725-727) | Iteratively dilates each feature mask by one pixel per loop to grow toward the tertiary (warm-anvil) threshold. |
 

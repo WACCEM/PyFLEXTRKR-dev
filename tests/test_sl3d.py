@@ -145,3 +145,30 @@ def test_lowlevel_reflectivity_is_filled_only_where_not_observed():
     np.testing.assert_array_equal(low(), [np.nan, np.nan, np.nan, np.nan, value[1, 4]])
     np.testing.assert_array_equal(low(dbz_lowlevel_fill_height=3), [value[2, 0], np.nan, np.nan, np.nan, value[1, 4]])
     np.testing.assert_array_equal(low(dbz_lowlevel_fill_height=4), [value[2, 0], value[3, 1], np.nan, np.nan, value[1, 4]])
+
+
+def test_no_echo_fill_changes_only_the_background():
+    """No echo as 0 dBZ in the background: hand-calculated median, no echo stays no echo, and unobserved pixels are not filled."""
+    # One echo pixel of 12 dBZ with 4 other echo pixels of 12 dBZ in a box of 9; the other 4 have no echo, or are not observed
+    field = np.full((3, 3), np.nan, np.float32)
+    field[1] = 12
+    field[0, :2] = 12
+    ones = np.ones(3, int)
+    assert nanmedian_at_echo(field, ones, ones)[1, 1] == 12
+    filled = np.where(np.isfinite(field), field, 0).astype(np.float32)
+    filled[0, 0] = 0
+    assert nanmedian_at_echo(field, ones, ones, box_field=filled)[1, 1] == 0 and np.isnan(nanmedian_at_echo(field, ones, ones, box_field=filled)[2, 2])
+    # A volume with scattered echo and the no-echo flag: more pixels stand out, and nothing without echo gets a class
+    ds = make_dataset(missing=True)
+    flagged = ds.copy(deep=True)
+    flagged["refl"] = flagged["refl"].fillna(-99)
+    keys = dict(reflectivity_noecho_values=[-99.0], sl3d_min_reflectivity=0)
+    left_out, zero = classify(flagged, **keys), classify(flagged, sl3d_noecho_fill=0, **keys)
+    conv = lambda c: np.isin(c, (1, 2))
+    assert conv(zero).sum() > conv(left_out).sum()
+    no_echo = ~np.isfinite(ds["refl"].values[0]).any(axis=0)
+    assert (zero[no_echo] == 0).all()
+    # Without the flag the pixels are not observed, the option changes nothing
+    np.testing.assert_array_equal(classify(ds, sl3d_noecho_fill=0, **keys), left_out)
+    with pytest.raises(ValueError, match="exclude each other"):
+        classify(flagged, sl3d_noecho_fill=0, sl3d_noecho_as_value=True, **keys)

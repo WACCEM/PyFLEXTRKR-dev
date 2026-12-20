@@ -22,7 +22,14 @@ so the tests use such tracks, and here the time index is used directly (a time w
 Isolated deep convection (IDC), config track_idc: True (default False: only the MCS are kept, as above). The tracks that are neither an
 MCS nor a cloud that merges into / splits from an MCS are kept too if their cold cloud shield is larger than idc_tb_area_thresh for at
 least idc_tb_duration_thresh hours (see idc_candidates). The track variable track_type is 1 for an MCS and 2 for IDC; the robust step
-tests both with the radar data. Short tracks are folded into IDC only if idc_tb_merge_duration / idc_tb_split_duration are set.
+tests both with the radar data. All tracks are kept in this mode, so short merging and splitting tracks are folded by the rule of the radar
+MCS tracking (identifymcs_radar): only a track that lives completely within the lifetime of the main track is folded, every other one stays
+a track of its own (see fold_tb_fragments). Without track_idc the clouds that are not folded would be lost, and the rule is the one above.
+Short tracks are folded into IDC only if idc_tb_merge_duration / idc_tb_split_duration are set.
+
+TODO (to be revisited): tracks that split from a main track and outlive it, and tracks that start before the main track they merge into.
+They are not folded now. Options: fold the hours in common (as IDL does), or join the tracks of one system (the chaining proposal for the
+radar MCS).
 
 Author: Zhe Feng | zhe.feng@pnnl.gov
 """
@@ -33,7 +40,8 @@ import time
 
 import numpy as np
 
-from pyflextrkr.identifymcs_rows import dense_width
+from pyflextrkr.identifymcs_radar import find_mergesplit_parents
+from pyflextrkr.identifymcs_rows import dense_width, release_noncoexisting_fragments_flat
 from pyflextrkr.rowstats import FRAGMENT_KINDS, TableBuilder, gather_index, load_sparse_entries, write_rows
 from pyflextrkr.smooth_trajectory import smooth_trajectory
 
@@ -148,6 +156,50 @@ def idc_candidates(ccs_area, offsets, time_resolution, area_thresh, duration_thr
     n_above = above[offsets[1:]] - above[offsets[:-1]]
     # (n_above > 0: a duration threshold of 0 must not keep a track without a cloud)
     return (n_above > 0) & (n_above * time_resolution >= duration_thresh) & ~excluded
+
+
+def fold_tb_fragments(merge_link, split_link, lifetime_hr, is_mcs, is_idc, mcs_durations, idc_durations, basetime, offsets):
+    """
+    Which short tracks are folded into an MCS or IDC track? The rule of the radar MCS tracking (identifymcs_radar), for track_idc.
+
+    A candidate is a track that is not an MCS, merges into (or else splits from) an MCS or IDC track, and lives shorter than the duration
+    for the type of that track. The link is followed over other candidates to the first track that is not one, the main track. The candidate
+    is folded only if all of its times are times of the main track. Otherwise it stays a track of its own with all its times.
+
+    Args:
+        merge_link, split_link: arrays [ntracks]
+            end_merge_tracknumber and start_split_tracknumber: 1-based track number, NaN or a fill value for none.
+        lifetime_hr: float array [ntracks]
+            Lifetime of every track [hours].
+        is_mcs, is_idc: bool arrays [ntracks]
+            Tracks that are an MCS, and tracks that can be IDC (from the Tb). Only they can take other tracks.
+        mcs_durations, idc_durations: tuples of 2 floats
+            (merge, split) durations [hours]: a candidate that merges into / splits from an MCS (or IDC) lives shorter than this. 0: none.
+        basetime: array [nentries]
+            Base time of every entry, track after track (0 or NaN: no data).
+        offsets: int array [ntracks + 1]
+            Start of every track in the flat arrays plus the end of the last.
+
+    Returns:
+        merging, splitting: tuples (tracks, roots) of int arrays
+            Track index (0-based, ascending) of every folded track and of its main track.
+        n_released: int
+            Number of candidates that stay a track because they do not live completely within the main track.
+    """
+    links, durations = [], []
+    # Loop over the two kinds of links (merge, split)
+    for link, mcs_hours, idc_hours in zip((merge_link, split_link), mcs_durations, idc_durations):
+        number = np.nan_to_num(np.asarray(link, dtype=float), nan=0)
+        number = np.where((number >= 1) & (number <= len(is_mcs)), number, 0).astype(np.int64)
+        # The track at the link must be one that is kept (index 0 stands for no link)
+        mcs_at_link, idc_at_link = (np.concatenate([[False], kind])[number] for kind in (is_mcs, is_idc))
+        links.append(np.where(mcs_at_link | idc_at_link, number, 0))
+        durations.append(np.where(mcs_at_link, mcs_hours, idc_hours))
+    # The candidates, then only those that live completely within their main track
+    parent, link_type, is_candidate = find_mergesplit_parents(lifetime_hr, links[0], links[1], is_mcs, durations[0], durations[1])
+    _, link_type, root, is_folded, n_released = release_noncoexisting_fragments_flat(parent, link_type, is_candidate, basetime, offsets)
+    folded = [np.flatnonzero(is_folded & (link_type == kind)) for kind in FRAGMENT_KINDS]
+    return (folded[0], root[folded[0]]), (folded[1], root[folded[1]]), n_released
 
 
 def attach_tb_fragments_flat(fragments, roots, kind, basetime, cloudnumber, ccs_area, offsets, new_index_of, nmaxmerge):
@@ -299,37 +351,23 @@ def identifymcs_tb_rows(config):
     # Clouds that merge into and split from the MCS
     #########################################################################
     merge_link, split_link = ds_1d["end_merge_tracknumber"].values, ds_1d["start_split_tracknumber"].values
-    merge_tracks, merge_roots = tb_fragment_links(merge_link, track_lifetime_hr, merge_duration, is_mcs)
-    split_tracks, split_roots = tb_fragment_links(split_link, track_lifetime_hr, split_duration, is_mcs)
-
-    #########################################################################
-    # Optional: isolated deep convection (IDC), the other tracks with a cold cloud shield
-    #########################################################################
     track_type = np.where(is_mcs, TRACK_TYPE_MCS, 0).astype(np.int16)
-    if track_idc:
-        # Clouds that belong to an MCS are not IDC
-        is_fragment = np.zeros(ntracks_all, dtype=bool)
-        is_fragment[merge_tracks] = True
-        is_fragment[split_tracks] = True
+    if not track_idc:
+        merge_tracks, merge_roots = tb_fragment_links(merge_link, track_lifetime_hr, merge_duration, is_mcs)
+        split_tracks, split_roots = tb_fragment_links(split_link, track_lifetime_hr, split_duration, is_mcs)
+    else:
+        # Isolated deep convection (IDC): the other tracks with a cold cloud shield, without the short tracks that belong to an MCS or IDC
         is_idc = idc_candidates(ccs_area_all, offsets, time_resolution, config.get("idc_tb_area_thresh", 0),
-                                config.get("idc_tb_duration_thresh", time_resolution), is_mcs | is_fragment)
-        # Optional: fold short tracks into the IDC they merge into / split from. Only an IDC that lives at least as long as the longest
-        # fragment can take fragments, so that there are no chains
-        idc_merge_duration = config.get("idc_tb_merge_duration", None) or 0
-        idc_split_duration = config.get("idc_tb_split_duration", None) or 0
-        if idc_merge_duration > 0 or idc_split_duration > 0:
-            root = is_idc & (track_lifetime_hr >= max(idc_merge_duration, idc_split_duration))
-            candidate_link = lambda link: np.where(is_idc, np.nan_to_num(np.asarray(link, dtype=float), nan=-9999), -9999)
-            idc_merge, idc_merge_roots = tb_fragment_links(candidate_link(merge_link), track_lifetime_hr, idc_merge_duration, root)
-            idc_split, idc_split_roots = tb_fragment_links(candidate_link(split_link), track_lifetime_hr, idc_split_duration, root)
-            is_idc[idc_merge] = False
-            is_idc[idc_split] = False
-            logger.info(f"Clouds folded into IDC: {len(idc_merge)} merging, {len(idc_split)} splitting")
-            # Together with the fragments of the MCS, in ascending track order
-            order_m, order_s = (np.argsort(np.concatenate(p), kind="stable") for p in ((merge_tracks, idc_merge), (split_tracks, idc_split)))
-            merge_tracks, merge_roots = (np.concatenate(p)[order_m] for p in ((merge_tracks, idc_merge), (merge_roots, idc_merge_roots)))
-            split_tracks, split_roots = (np.concatenate(p)[order_s] for p in ((split_tracks, idc_split), (split_roots, idc_split_roots)))
+                                config.get("idc_tb_duration_thresh", time_resolution), is_mcs)
+        idc_durations = (config.get("idc_tb_merge_duration", None) or 0, config.get("idc_tb_split_duration", None) or 0)
+        (merge_tracks, merge_roots), (split_tracks, split_roots), n_released = fold_tb_fragments(
+            merge_link, split_link, track_lifetime_hr, is_mcs, is_idc, (merge_duration, split_duration), idc_durations, basetime, offsets)
+        is_idc[merge_tracks] = False
+        is_idc[split_tracks] = False
         track_type[is_idc] = TRACK_TYPE_IDC
+        n_mcs_fold = np.count_nonzero(is_mcs[merge_roots]) + np.count_nonzero(is_mcs[split_roots])
+        logger.info(f"Tracks folded into MCS: {n_mcs_fold}, into IDC: {len(merge_tracks) + len(split_tracks) - n_mcs_fold}; kept as tracks "
+                    f"because they do not live completely within the main track: {n_released}")
         logger.info(f"Number of Tb defined IDC: {np.count_nonzero(is_idc)}")
     # The tracks that are kept: the MCS, with track_idc also the IDC
     trackidx_mcs = np.flatnonzero(track_type > 0)

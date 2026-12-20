@@ -42,7 +42,6 @@ def identifymcs_tb(config):
     fillval_f = np.nan
     max_trackduration = int(max(duration_range))
 
-    np.set_printoptions(threshold=np.inf)
     logger = logging.getLogger(__name__)
     logger.info("Identifying MCS based on Tb statistics")
 

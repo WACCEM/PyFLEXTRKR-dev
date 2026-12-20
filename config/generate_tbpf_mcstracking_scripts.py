@@ -12,7 +12,7 @@ of all steps. For a chunk of several months:
   stats<first>_<last>  one job per chunk, after all the track jobs of the chunk: first the links to the cloudid / track files of the months in
                        one folder (runscripts/link_period_folders.py) and the stitched track numbers (runscripts/stitch_tracknumbers.py),
                        then trackstats, identifymcs, matchpf, robustmcs, mapfeature and speed, the dense netCDF file of the final statistics
-                       (dense_netcdf) and the optional rainmap and trackpcp over the whole chunk. The stitching is a few minutes inside this job, not a job of its own (a job costs a further queue wait).
+                       (dense_netcdf) and the optional rainmap, monthly_stats and trackpcp over the whole chunk. The stitching is a few minutes inside this job, not a job of its own (a job costs a further queue wait).
 
   weights              only if the template has the remap step (run_remap) and a weights file of its remap block does not exist yet: one job that makes the
                        weights, before the track jobs, which remap the model output of their month themselves (pyflextrkr/remap_driver.py).
@@ -27,8 +27,8 @@ list is printed.
         --input-dir /pscratch/.../olr_pcp --root-path /pscratch/.../mcs_tbpf/2009 --account <account> [--stats-nodes 4] [--submit]
 
 The config template has the placeholders STARTDATE, ENDDATE and YEAR-MONTH (the period and the folder of the month) and INPUT_DIR, TRACK_DIR
-(--input-dir, --root-path), and RAW_DIR (--raw-dir: the model output that the remap step reads); the template decides whether the optional steps dense_netcdf, rainmap and trackpcp run (run_dense_netcdf, run_rainmap,
-run_trackpcp), --rainmap and --trackpcp override the last two. A job that failed is written again (the same command) and only what is needed is submitted; a job that is not
+(--input-dir, --root-path), and RAW_DIR (--raw-dir: the model output that the remap step reads); the template decides whether the optional steps dense_netcdf, rainmap, monthly_stats and trackpcp run (run_dense_netcdf, run_rainmap,
+run_monthly_stats, run_trackpcp), --rainmap and --trackpcp override these two. A job that failed is written again (the same command) and only what is needed is submitted; a job that is not
 submitted in that call is taken as finished:
 
     python generate_tbpf_mcstracking_scripts.py ... --submit --jobs track200906 stats200901_200912
@@ -62,7 +62,7 @@ DEFAULT_PYTHON_ENV = sys.prefix
 CORE_TRACK_STEPS = ('idfeature', 'tracksingle', 'gettracks')
 CORE_STATS_STEPS = ('trackstats', 'identifymcs', 'matchpf', 'robustmcs', 'mapfeature', 'speed')
 OPTIONAL_TRACK_STEPS = ('preprocess', 'remap')
-OPTIONAL_STATS_STEPS = ('dense_netcdf', 'rainmap', 'trackpcp', 'remap_healpix', 'regrid_mask')
+OPTIONAL_STATS_STEPS = ('dense_netcdf', 'rainmap', 'monthly_stats', 'trackpcp', 'remap_healpix', 'regrid_mask')
 # CPUs (hardware threads) of a Dask worker of a multi-node stats job (--cpus-per-worker replaces it): one core with its hyperthread for a worker
 # of one thread on a node with 2 hardware threads per core (a NERSC Perlmutter CPU node has 256 of them)
 CPUS_PER_WORKER = 2

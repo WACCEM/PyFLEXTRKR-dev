@@ -3,8 +3,8 @@ import numpy as np
 import pytest
 import xarray as xr
 
-from pyflextrkr.identifymcs_tb_rows import idc_candidates, tb_fragment_links
-from pyflextrkr.monthly_stats_driver import accumulate_files, add_results, swath_maps
+from pyflextrkr.identifymcs_tb_rows import fold_tb_fragments, idc_candidates, tb_fragment_links
+from pyflextrkr.monthly_stats_driver import accumulate_files, add_results, stats_level, swath_maps
 from pyflextrkr.robustmcs_rows import idc_periods, radar_mcs_periods
 
 TYPES = {1: "mcs", 2: "idc"}
@@ -26,6 +26,31 @@ def test_fragment_links():
     link, life = np.array([np.nan, 1, 1, 2, np.nan]), np.array([10.0, 3, 8, 2, 5])
     tracks, roots = tb_fragment_links(link, life, 6, np.array([True, False, False, False, False]))
     assert tracks.tolist() == [1] and roots.tolist() == [0]
+
+
+def test_only_tracks_within_the_main_track_are_folded():
+    """The rule of the radar MCS tracking: a partial overlap stays a track; a chain goes to its main track; IDC only with durations."""
+    # Start hour, duration, merges into, splits from (track index, -1 none)
+    tracks = [(0, 10, -1, -1),   # 0: an MCS
+              (3, 4, 0, -1),     # 1: merges, within the MCS: folded
+              (8, 4, -1, 0),     # 2: splits and outlives the MCS by 2 h: stays a track
+              (4, 2, 1, -1),     # 3: merges into 1, which is folded: goes to the MCS
+              (2, 7, 0, -1),     # 4: too long to be folded
+              (20, 6, -1, -1),   # 5: an IDC that lives 6 h
+              (22, 5, -1, 5),    # 6: splits from the IDC after 2 h and outlives it by 1 h: stays a track
+              (21, 2, -1, 5),    # 7: splits, within the IDC: folded
+              (25, 1, -1, 6)]    # 8: splits from 6, which stays a track: folded into 6
+    start, hours, merge, split = (np.array(v) for v in zip(*tracks))
+    offsets = np.concatenate([[0], np.cumsum(hours)])
+    basetime = 3600.0 * np.concatenate([np.arange(a, a + n) + 100 for a, n in zip(start, hours)])
+    link = lambda v: np.where(v >= 0, v + 1.0, np.nan)
+    is_mcs = np.arange(9) == 0
+    args = (link(merge), link(split), hours.astype(float), is_mcs, ~is_mcs, (6, 6))
+    merging, splitting, n_released = fold_tb_fragments(*args, (6, 6), basetime, offsets)
+    assert [v.tolist() for v in merging] == [[1, 3], [0, 0]] and [v.tolist() for v in splitting] == [[7, 8], [5, 6]] and n_released == 2
+    # Without folding into IDC: the cloud that merges into track 1 is a track too, since 1 is not an MCS
+    merging, splitting, n_released = fold_tb_fragments(*args, (0, 0), basetime, offsets)
+    assert [v.tolist() for v in merging] == [[1], [0]] and splitting[0].size == 0 and n_released == 1
 
 
 def test_radar_mcs_periods():
@@ -120,3 +145,24 @@ def test_monthly_accumulation(pixel_files):
                 np.testing.assert_allclose(ccs[name]["lifetime_pct"][:, y, x], np.percentile(lives, (50, 90)), rtol=1e-6)
             else:
                 assert np.isnan(ccs[name]["lifetime_mean"][y, x])
+
+
+def test_basic_level(pixel_files):
+    """monthly_stats_level basic: the same values for its maps, and none of the others."""
+    files, stats, _ = pixel_files
+    kind, life = np.array([1, 1, 2, 2]), np.array([8.0, 10.0, 1.0, 3.0])
+    maps, swaths = accumulate_files(files, stats, kind, TYPES, 1.0)
+    basic, basic_swaths = accumulate_files(files, [{}] * len(files), kind, TYPES, 1.0, basic=True)
+    assert set(basic) == {"precipitation", "precipitation_count"} | {f"{t}_{v}" for t in TYPES.values() for v in (
+        "precipitation", "precipitation_count", "cloud_count", "pf_count")}
+    for k in basic:
+        np.testing.assert_array_equal(basic[k], maps[k])
+    for k in swaths:
+        np.testing.assert_array_equal(basic_swaths[k], swaths[k])
+    # The number of tracks, without the percentiles of the lifetime
+    full, short = (swath_maps(swaths["ccs"], (6, 8), kind, life, TYPES, p) for p in ((50, 90), None))
+    for name in TYPES.values():
+        np.testing.assert_array_equal(short[name]["number"], full[name]["number"])
+    assert stats_level({"monthly_stats_level": "basic"}) and not stats_level({})
+    with pytest.raises(ValueError):
+        stats_level({"monthly_stats_level": "few"})
