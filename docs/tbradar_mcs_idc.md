@@ -7,7 +7,7 @@ PyFLEXTRKR tracks mesoscale convective systems (MCS) and isolated deep convectio
 python runscripts/run_mcs_tbpf_unified.py config.yml     # start from config/config_mcs_idc_mrms_example.yml
 ```
 
-For many months, [run a campaign](#many-months-a-campaign): the months are tracked at the same time and stitched.
+For a year or more, [run a campaign](#many-months-a-campaign): by default one job per year, on one node.
 
 Contents: [Method](#method) - [Input data](#input-data) - [Config parameters](#config-parameters) - [Many months](#many-months-a-campaign) - [Output](#output) - [Differences from the IDL version](#differences-from-the-idl-version) - [Test with the IDL settings](#test-with-the-idl-settings) - [Discrepancies and errors in the IDL version](#discrepancies-and-errors-in-the-idl-version) - [Performance](#performance)
 
@@ -19,7 +19,7 @@ Contents: [Method](#method) - [Input data](#input-data) - [Config parameters](#c
 4. **MCS candidates**: tracks with a large CCS for several hours. Short tracks that merge into them or split from them are folded in, if they live completely within the MCS. The same is done for the other tracks ([rule](#merging-and-splitting-tracks)).
 5. **PF statistics** under the CCS: size, rain, and the convective features and their echo tops.
 6. **MCS or IDC**: a candidate that passes the radar test is an MCS. Every other track that has convection and rain at the same time is an IDC.
-7. **Outputs**: pixel-level maps with the track numbers, the movement, and monthly maps.
+7. **Outputs**: the track statistics (row tables and a dense netCDF file), pixel-level maps with the track numbers, the movement, and monthly maps.
 
 ### Merging and splitting tracks
 
@@ -111,7 +111,9 @@ input_sources:
 | Key | Example | Meaning |
 |---|---|---|
 | `feature_type` | `tb_pf_radar3d` | Tb, precipitation and 3D radar |
-| `stats_format` | `rows` | Required: a dense `[tracks, times]` file of 100,000 tracks would be mostly empty |
+| `stats_format` | `rows` | Required: the steps write row tables. The dense file of the final statistics is made from them at the end (`run_dense_netcdf`) |
+| `run_dense_netcdf` | `True` | The dense netCDF file of the final statistics, `mcs_tracks_final_<dates>.nc`, next to the row tables |
+| `run_monthly_stats` | `True` | The [monthly maps](#monthly-maps), after the dense file |
 | `track_idc` | `True` | Keep the tracks that are not an MCS as IDC |
 | `robustmcs_definition` | `radar` | Radar test of the MCS |
 | `area_method` | `latlon` | True area of every pixel. `fixed`: `pixel_radius`² |
@@ -162,17 +164,17 @@ Two defaults differ from earlier PyFLEXTRKR versions and affect other configs wi
 
 ## Many months: a campaign
 
-`config/generate_tbpf_mcstracking_scripts.py` writes and submits the jobs, as for the [Tb+PF workflow](tbpf_campaign_quickstart.md), with the template `config/config_mcs_idc_mrms_template.yml`:
+`config/generate_tbpf_mcstracking_scripts.py` writes and submits the jobs, as for the [Tb+PF workflow](tbpf_campaign_quickstart.md), with the template `config/config_mcs_idc_mrms_template.yml`. By default every year is **one job of all the steps on one node** (`--layout single`):
 
 ```bash
-python config/generate_tbpf_mcstracking_scripts.py -s 2021-01 -e 2021-12 -c config/config_mcs_idc_mrms_template.yml \
-    -o /path/campaign_2021 --input-dir /path/MergedIR_MRMS_combined --root-path /path/tracking_2021 \
-    --account ACCOUNT --track-time 00:45:00 --stats-time 01:30:00 --stats-nodes 2 --submit
+python config/generate_tbpf_mcstracking_scripts.py -s 2021-01 -e 2025-12 -c config/config_mcs_idc_mrms_template.yml \
+    -o /path/campaign_2021_2025 --input-dir /path/MergedIR_MRMS_combined --root-path /path/tracking \
+    --account ACCOUNT --stats-time 03:00:00 --submit
 ```
 
-- **One track job for each month** (`idfeature`, `tracksingle`, `gettracks`), all at the same time.
-- **One statistics job**, which starts only after all the track jobs have finished without an error. It stitches the months, so that a storm that crosses the end of a month stays one track, and runs the other steps.
-- **The monthly maps** are the last step of the statistics job. `run_monthly_stats: False` in the template leaves them out.
+- **One job per year** (`--chunk-months 12`, the default): all the steps from `idfeature` to the dense netCDF file and the monthly maps, in the job `all<YYYY01>_<YYYY12>`. A year of MRMS takes 69-88 minutes and 1.2-1.5 node-hours; the years are independent and run at the same time. This is the recommended layout ([performance](#performance)).
+- **`--layout split`**: one track job for each month (`idfeature`, `tracksingle`, `gettracks`), all at the same time, then one statistics job, which starts only after all the track jobs have finished without an error. It stitches the months, so that a storm that crosses the end of a month stays one track, and runs the other steps. It is 2.5 times faster, but costs 40 % more node-hours and has 13 jobs that wait in the queue (`--track-time 00:45:00 --stats-time 01:30:00 --stats-nodes 2` for a year).
+- **The dense netCDF file and the monthly maps** are the last steps of the job (of the statistics job with `--layout split`). `run_dense_netcdf: False` or `run_monthly_stats: False` in the template leaves them out.
 
 Without `--submit` the files are only written. The template has the same parameters as the example config.
 
@@ -182,7 +184,7 @@ Without `--submit` the files are only written. The template has the same paramet
 
 | `--sources` | Radar data | Months | Coverage |
 |---|---|---|---|
-| `gridrad_v3` | GridRad v3.1, 2004-2017 | All | East of 115° W |
+| `gridrad_v3` | GridRad v3.1, 2002-2017 | All | East of 115° W |
 | `gridrad_v4` | GridRad v4, 2008-2021 | April-August | CONUS |
 | `mrms` | MRMS, from 2021 | All | CONUS, larger than GridRad |
 
@@ -193,12 +195,14 @@ python config/generate_mcs_idc_year_jobs.py --sources mrms --years 2021-2026 --r
 - The output is in `<root>/<source>/<year>/`. An hour without a radar file is missing data: the clouds are tracked, but have no PF.
 - A year ends at 23:00 on its last day. Tracks that cross the new year are cut there.
 - Outside the radar coverage there is no MCS or IDC, because both need the radar echo.
+- An hour with more missing Tb than `miss_thresh` (20 % of the domain) is skipped. Tracks continue across up to 2 skipped hours (`timegap`). `--miss-thresh 0.5` includes the hours that only lack the Tb of the eastern US (31-33 % of the domain, about 140 hours in 2004 and in 2008), but the tracks in the missing part are then cut at that hour.
 
 ## Output
 
 | File | Content |
 |---|---|
 | `stats/mcs_tracks_final_<dates>.rows` | Statistics of all tracks, one row per track and hour ([how to read them](rowstats_pandas.md)) |
+| `stats/mcs_tracks_final_<dates>.nc` | The same statistics as a dense netCDF file (`[tracks, times]`, as in the other PyFLEXTRKR workflows), written from the row tables at the end of the run (`run_dense_netcdf`). A full year: 52,000-96,000 tracks, 0.5-0.9 GB, 4-8 minutes on one core (2002-2026 production; GridRad v4, April-August only: 39,000-68,000 tracks, 0.4-0.7 GB) |
 | `mcstracking/<dates>/mcstrack_YYYYMMDD_HHMMSS.nc` | Pixel-level maps: track numbers of the CCS and the PF, `track_type`, `mcs_number`, and the input fields |
 | `stats/monthly/mcs_statsmap_YYYYMM.nc` | Monthly maps |
 
@@ -210,7 +214,7 @@ python config/generate_mcs_idc_year_jobs.py --sources mrms --years 2021-2026 --r
 
 ### Monthly maps
 
-`run_monthly_stats: True` makes maps with `mcs_` and `idc_` versions of every variable. `monthly_stats_level` chooses how many:
+`run_monthly_stats: True` (on in the example config and the template) makes maps with `mcs_` and `idc_` versions of every variable. `monthly_stats_level` chooses how many:
 
 | `monthly_stats_level` | Maps | One month (July 2021), 100 workers |
 |---|---|---|
@@ -346,7 +350,36 @@ Feng et al. (2019) smooth the 2-km reflectivity in linear units before the 28-dB
 
 ## Performance
 
-**A year takes 27 minutes of compute time and 1.6 node-hours as a [campaign](#many-months-a-campaign).** This is 2021 with the example config: 8,742 hours, 1621 x 714 pixels, 33 input levels, 440 MCS and 91,448 IDC. The campaign had 12 track jobs on one Perlmutter CPU node each (128 cores), which can all run at the same time, and then one statistics job on 2 nodes. Waits in the queue are not counted. They can be much longer than the jobs (here up to 6 hours).
+**Run a year as one job on one node** (the default of the [campaign generator](#many-months-a-campaign)). It is simpler (one job, one wait in the queue, no stitching of months), costs 28 % fewer node-hours than a split campaign, and tracks a year in 1.1-1.5 hours. The split campaign is 2.6 times faster in compute time, but it needs 13 jobs, and the time to the result is mostly the wait in the queue.
+
+![Node-hours of each step, split campaign against one job per year](https://github.com/FlexTRKR/PyFLEXTRKR/releases/download/docs-assets/perf_tbpf_mcs_idc_layouts_compare_steps.png)
+
+*Figure 1. Node-hours of each step: the 2021 campaign, the same year and input in one job, and the production years in one job each (dots: the median year, whiskers: the range). The bold factor is the node-hours of the campaign divided by those of the one job of the same input. Right: the node-hours of a year.*
+
+![A year in compute time, split campaign against one job per year](https://github.com/FlexTRKR/PyFLEXTRKR/releases/download/docs-assets/perf_tbpf_mcs_idc_layouts_compare_clock.png)
+
+*Figure 2. A year in compute time, the jobs one after the other (the 12 track jobs of the campaign side by side), with the waits in the queue at the right. The production rows show their median year.*
+
+All runs use the example config (the recommended settings) on Perlmutter CPU nodes (128 cores). A one-job run has 100 Dask workers on one node.
+
+| | Campaign, MRMS 2021 | One job, MRMS 2021 | One job, MRMS 2021-2025 | One job, GridRad v3.1, 13 years |
+|---|---|---|---|---|
+| Input | Combined files | Combined files | Separate files | Separate files |
+| Jobs | 12 track jobs of 1 node (4.0-4.6 min), then the statistics job on 2 nodes (22.3 min) | 1 job of 1 node | 1 job of 1 node per year | 1 job of 1 node per year |
+| **Compute time** | **27 min** | **69 min** | **86-89 min** | **66-71 min** |
+| **Node-hours** | **1.61** | **1.16** | **1.43-1.48** | **1.09-1.19** |
+| Wait in the queue | Track jobs 4.6-6.0 h, then 27 min for the statistics job | Interactive node | 18-46 min | 6-155 min |
+
+- **Where the campaign costs more.** The statistics steps run on 2 nodes but gain little from the second one: `trackstats` 1.8 times the node-hours, `identifymcs` 1.9, `matchpf` 1.6, `robustmcs` 1.8 (serial: the second node waits), the monthly maps 1.9. The start and end of 13 jobs cost 0.21 node-hours, against 0.02 for one job. The steps per month (`idfeature`, `tracksingle`, `gettracks`) and `mapfeature` cost the same in both.
+- **Where it gains.** The 12 months of `idfeature`, `tracksingle` and `gettracks` (38 minutes in one job) run side by side in 4-5 minutes.
+- **The queue.** Each wait is one sample, on different days. The 34 production jobs were submitted together and started within 6-155 minutes. The campaign's track jobs waited 4.6-6.0 hours on a busier day, and its statistics job waited again. With one job per year, the years of a data set run side by side, as the months of a campaign do.
+- **Input files.** The production years read the separate files of the data set (Tb, radar, Stage IV and melting level, each opened every hour). This makes `idfeature` of MRMS 17 minutes slower than with the combined files (42 against 25 minutes). GridRad v3.1 covers less area east of 115° W, so its `idfeature` takes as long as MRMS with the combined files.
+- **Years left out.** GridRad v4 (April-August only), 2026 (January-September), and three years that were run again after a failure (2004: a slow node, 2010 and 2011: `matchpf` lost the connection to the Dask scheduler).
+- **The figures** come from [compare_mcs_idc_layouts.py](../Analysis/compare_mcs_idc_layouts.py). It reads the performance JSON of the campaign (`Analysis/collect_campaign_performance.py`), the logs of the one-job runs, and `sacct`.
+
+### The 2021 campaign
+
+The split campaign of 2021, step by step, made with `Analysis/collect_campaign_performance.py` and `Analysis/make_performance_tbpf_figures.py`, as for the [Tb+PF workflow](performance_tbpf.md):
 
 ![The 2021 campaign by step](https://github.com/FlexTRKR/PyFLEXTRKR/releases/download/docs-assets/perf_tbpf_mcs_idc_2021_campaign.png)
 
@@ -360,29 +393,9 @@ Feng et al. (2019) smooth the 2-km reflectivity in linear units before the 28-dB
 
 *Left: the cost of each step. Right: the time of the track-job steps in each month.*
 
-The same year in one job, on one node with 100 workers, gives identical track tables:
+### Time of the monthly maps
 
-| Step | Campaign [min] | One job [min] |
-|---|---|---|
-| `idfeature` (SL3D and clouds) | 2.4 for each month | 25.0 |
-| `tracksingle` | 0.8 for each month | 9.2 |
-| `gettracks` | 0.4 for each month | 4.3 |
-| Start and stitching of the statistics job | 1.1 | - |
-| `trackstats` | 4.7 | 5.4 |
-| `identifymcs` | 2.5 | 2.7 |
-| `matchpf` | 3.2 | 3.9 |
-| `robustmcs` | 0.2 | 0.2 |
-| `mapfeature` | 6.5 | 13.2 |
-| `speed` | 0.9 | 1.4 |
-| `monthly_stats`, all maps | 2.9 | 3.0 |
-| **Compute time** | **27**, with the start and end of the jobs | **68**, steps only |
-| **Node-hours** | **1.6** | **1.1** |
-
-- **The campaign is 2.5 times faster and costs about 40 % more node-hours.** Part of the extra cost is the second node, which waits during the serial steps (`identifymcs`, `robustmcs`), and the start of 13 jobs.
-- **One job is enough for a short period.** The campaign pays off for long ones.
-- **The figures** come from `Analysis/collect_campaign_performance.py` and `Analysis/make_performance_tbpf_figures.py`, as for the [Tb+PF workflow](performance_tbpf.md).
-
-**Monthly maps.** Most of the time is reading and adding up the pixel-level files. July 2021, one node shared with other work:
+Most of the time is reading and adding up the pixel-level files. July 2021, one node shared with other work:
 
 | | Read and add up | Swaths and lifetime | Write | Total |
 |---|---|---|---|---|

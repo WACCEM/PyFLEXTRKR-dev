@@ -185,7 +185,8 @@ files: they come from the options.
 | `--raw-dir` | replaces `RAW_DIR`: the folder of the raw model output of the remap step. The generator then checks that output (below) |
 | `--account`, `--qos`, `--mail-user` | Slurm account (required), QOS (default `regular`), the address for the job mails (default: none) |
 | `--seam-offset-minutes N` | minutes by which the time of a cloudid file is later than the time in the name of its input file (default 0; 30 for the IMERG combined files); the end date of a month is then the start date of the next one plus this ([Seams](#seams-and-the-time-of-the-cloudid-files)) |
-| `--chunk-months N` | months per chunk, stitched inside a chunk (default 12: a year is one chunk; 1: plain monthly jobs; several years need 24 or more, 12 cuts at the year boundaries) |
+| `--layout single\|split` | `single` (default): one job of all steps per chunk, on one node, nothing stitched (`all<first>_<last>`); `split`: the track jobs of the months and the stats job of the chunk described here |
+| `--chunk-months N` | months per chunk, stitched inside a chunk with `--layout split` (default 12: a year is one chunk; 1: plain monthly jobs; several years need 24 or more, 12 cuts at the year boundaries) |
 | `--track-time`, `--stats-time` | wallclock of the track jobs, and of the stats jobs and of the plain job of one month (all steps), `sbatch --time` syntax (defaults `01:00:00` and `06:00:00`, see [Recommended settings](#recommended-settings)) |
 | `--stats-nodes N`, `--workers-per-node`, `--worker-memory` | nodes of a stats job (more than 1 uses the multi-node template and `run_parallel: 2`), Dask workers per node (64) and their memory limit (`7GB`) |
 | `--rainmap`, `--trackpcp` | `on` or `off`: replaces the `run_rainmap` / `run_trackpcp` of the template (default: the template decides) |
@@ -243,7 +244,7 @@ cd config
 # 1. write the files and read the job list (nothing is submitted)
 python generate_tbpf_mcstracking_scripts.py -s 2009-01 -e 2009-12 -c config_mcs_tbpf_e3sm_0p1deg_template.yml -o campaign_2009 \
     --input-dir /path/to/ne120_remap_0.1deg/olr_pcp \
-    --root-path /path/to/ne120_remap_0.1deg/mcs_tbpf/2009 --account <account> --stats-nodes 4
+    --root-path /path/to/ne120_remap_0.1deg/mcs_tbpf/2009 --account <account> --layout split --stats-nodes 4
 # 2. read campaign_2009/slurm_*.sh, then submit with the same command and --submit
 # 3. after a failed job: write again (the same command) and submit only what is needed
 python generate_tbpf_mcstracking_scripts.py ... --submit --jobs track200906 stats200901_200912
@@ -358,7 +359,7 @@ The example is [config_mcs_tbpf_scream_ne1024pg2_0p1deg_template.yml](../config/
 cd config
 python generate_tbpf_mcstracking_scripts.py -s 2019-09 -e 2019-10 -c config_mcs_tbpf_scream_ne1024pg2_0p1deg_template.yml -o campaign_scream \
     --raw-dir /pscratch/.../run/1hi.INSTANT --input-dir /pscratch/.../remap_0.1deg --root-path /pscratch/.../mcs \
-    --account <account> --track-time 02:00:00 --stats-nodes 4 --profile-dir /pscratch/.../mcs/profile --pin-code
+    --account <account> --layout split --track-time 02:00:00 --stats-nodes 4 --profile-dir /pscratch/.../mcs/profile --pin-code
 # the job list and the check of the raw files are printed; then the same command with --submit
 ```
 

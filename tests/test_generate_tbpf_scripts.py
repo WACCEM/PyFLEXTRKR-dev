@@ -396,3 +396,35 @@ def test_mcs_idc_template_is_the_example_and_runs_the_monthly_maps_last(tmp_path
     configs = {j["kind"]: yaml.safe_load(open(j["config"])) for j in jobs}
     assert configs["track"]["run_monthly_stats"] is False and configs["stats"]["run_monthly_stats"] is True
     assert jobs[-1]["kind"] == "stats" and jobs[-1]["needs"] == ["track202101", "track202102"]
+
+
+def test_the_single_layout_is_one_job_of_all_steps_per_chunk_on_one_node(tmp_path):
+    """--layout single: one job per chunk with all the steps over the whole chunk, no links and no stitching, on the single-node template."""
+    jobs = _campaign(tmp_path, start="2009-01", end="2010-12", layout="single", chunk_size=12)   # two years, chunks of 12 months
+    assert [(j["name"], j["kind"], j["needs"]) for j in jobs] == [("all200901_200912", "month", []), ("all201001_201012", "month", [])]
+    config = yaml.safe_load(_read(jobs[0]["config"]))
+    # The period of the year: the first hour of January to the first hour of the next January (as the stats job of the split layout)
+    assert (config["startdate"], config["enddate"]) == ("20090101.0000", "20100101.0000")
+    assert config["tracking_path_name"].endswith("2009-01_2009-12") and config["run_parallel"] == 1
+    assert [k for k in config if k.startswith("run_") and config[k] is True] == [
+        "run_idfeature", "run_tracksingle", "run_gettracks", "run_trackstats", "run_identifymcs", "run_matchpf", "run_robustmcs",
+        "run_mapfeature", "run_speed", "run_dense_netcdf", "run_rainmap"]
+    script = _read(jobs[0]["script"])
+    assert "link_period_folders" not in script and "stitch_tracknumbers" not in script and "#SBATCH --nodes=1" in script
+    # A chunk of one month is the plain job of the month in both layouts
+    plain = _campaign(tmp_path / "plain", start="2009-03", end="2009-03", layout="single")
+    assert [(j["name"], j["kind"]) for j in plain] == [("month200903", "month")]
+    with pytest.raises(SystemExit, match="layout"):
+        _campaign(tmp_path / "bad", layout="monthly")
+
+
+def test_the_command_line_default_is_the_single_layout(tmp_path, monkeypatch, capsys):
+    """The generator without --layout writes one job per year; --layout split writes the track jobs and the stats job."""
+    base = ["generate", "-s", "2009-01", "-e", "2009-12", "-c", TEMPLATE, "--account", "m9999", "--input-dir", str(tmp_path / "in")]
+    monkeypatch.setattr(sys, "argv", base + ["-o", str(tmp_path / "a"), "--root-path", str(tmp_path / "ra")])
+    assert G.main() == 0
+    assert [j["name"] for j in json.load(open(tmp_path / "a" / "jobs.json"))] == ["all200901_200912"]
+    monkeypatch.setattr(sys, "argv", base + ["-o", str(tmp_path / "b"), "--root-path", str(tmp_path / "rb"), "--layout", "split"])
+    assert G.main() == 0
+    names = [j["name"] for j in json.load(open(tmp_path / "b" / "jobs.json"))]
+    assert names[:2] == ["track200901", "track200902"] and names[-1] == "stats200901_200912" and len(names) == 13

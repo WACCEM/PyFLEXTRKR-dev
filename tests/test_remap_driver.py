@@ -342,7 +342,7 @@ def test_raw_dir_fills_the_template_and_the_generator_checks_the_raw_files_of_ev
         raise AssertionError("submit was called")
     monkeypatch.setattr(G, "submit", no_submit)
     argv = ["generate", "-s", "2009-01", "-e", "2009-02", "-c", template, "-o", str(tmp_path / "out"), "--account", "m9999",
-            "--input-dir", str(tmp_path / "in"), "--root-path", str(tmp_path / "root"), "--raw-dir", str(tmp_path / "raw")]
+            "--input-dir", str(tmp_path / "in"), "--root-path", str(tmp_path / "root"), "--raw-dir", str(tmp_path / "raw"), "--layout", "split"]
     monkeypatch.setattr(sys, "argv", argv + ["--submit"])
     with pytest.raises(SystemExit, match="nothing submitted"):
         G.main()
