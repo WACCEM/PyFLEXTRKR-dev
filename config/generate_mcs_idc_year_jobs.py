@@ -5,7 +5,7 @@ Generate (and submit) the jobs of the CONUS MCS-IDC tracking for many years: one
 The parameters are those of config_mcs_idc_mrms_example.yml (the recommended settings, docs/tbradar_mcs_idc.md). Only the input is different:
 the variables come from separate files on the MergedIR grid (input_sources), and the radar data set is one of SOURCES:
 
-  gridrad_v3   GridRad v3.1, all months, east of 115 W
+  gridrad_v3   GridRad v3.1 (from 2002), all months, east of 115 W
   gridrad_v4   GridRad v4, April to August, CONUS
   mrms         MRMS, all months, CONUS
 
@@ -49,6 +49,8 @@ JOB = """#!/bin/bash
 # MCS and IDC tracking of one year of one radar data set, all the steps (written by config/generate_mcs_idc_year_jobs.py)
 export PYTHONPATH={repo} HDF5_USE_FILE_LOCKING=FALSE OMP_NUM_THREADS=1
 ulimit -n 32000     # every Dask worker keeps about 11 files open
+# The local Dask scheduler does not answer for about a minute while the results of a year are collected (the default limit is 30 s)
+export DASK_DISTRIBUTED__COMM__TIMEOUTS__TCP=600s DASK_DISTRIBUTED__COMM__TIMEOUTS__CONNECT=600s
 date
 {python} {repo}/runscripts/run_mcs_tbpf_unified.py {config}
 status=$?
@@ -78,7 +80,7 @@ def replace_once(text, old, new):
     return text.replace(old, new)
 
 
-def make_config(source, start, end, root_path, input_dir, nprocesses):
+def make_config(source, start, end, root_path, input_dir, nprocesses, miss_thresh=None):
     """
     The config text of one run: the example config with the input of one radar data set.
 
@@ -93,6 +95,8 @@ def make_config(source, start, end, root_path, input_dir, nprocesses):
             Folder with the folders Merged_IR, StageIV, Meltinglevel and those of the radar data.
         nprocesses: int
             Number of Dask workers.
+        miss_thresh: float (default: None)
+            Hours with a larger fraction of missing Tb are skipped; None: the value of the example config.
 
     Returns:
         text: string
@@ -119,6 +123,8 @@ def make_config(source, start, end, root_path, input_dir, nprocesses):
             # -9999: observed without echo, in all three data sets (not observed is missing data)
             ("\nreflectivity_noecho_values: [-99.]", "\nreflectivity_noecho_values: [-9999.]")):
         text = replace_once(text, old, new)
+    if miss_thresh is not None:
+        text = replace_once(text, "\nmiss_thresh: 0.2", f"\nmiss_thresh: {miss_thresh}")
     # The separate files; an hour without a file is missing data
     sources = {
         "radar": {"path": f"{input_dir}/{radar['folder']}/", "subdir_format": "%Y%m", "filename_format": radar["filename_format"],
@@ -170,6 +176,7 @@ def main():
     parser.add_argument("--qos", default="regular", help="Slurm QOS (default: regular)")
     parser.add_argument("--time", default="04:00:00", help="wall clock limit (default: 04:00:00)")
     parser.add_argument("--nprocesses", type=int, default=100, help="Dask workers (default: 100)")
+    parser.add_argument("--miss-thresh", type=float, help="skip the hours with a larger fraction of missing Tb (default: that of the example config)")
     parser.add_argument("--submit", action="store_true", help="submit the jobs")
     args = parser.parse_args()
     if bool(args.years) == bool(args.period):
@@ -196,7 +203,7 @@ def main():
     for source, name, start, end in runs:
         config_file, job_file = f"{root}/config/config_{source}_{name}.yml", f"{root}/jobs/job_{source}_{name}.sh"
         with open(config_file, "w") as f:
-            f.write(make_config(source, start, end, f"{root}/{source}/{name}", input_dir, args.nprocesses))
+            f.write(make_config(source, start, end, f"{root}/{source}/{name}", input_dir, args.nprocesses, args.miss_thresh))
         with open(job_file, "w") as f:
             f.write(JOB.format(account=args.account, name=f"{source}_{name}", qos=args.qos, wallclock=args.time, repo=REPO, python=sys.executable,
                                log=f"{root}/log/{source}_{name}_%j.log", config=config_file))

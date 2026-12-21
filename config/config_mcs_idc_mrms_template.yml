@@ -15,7 +15,7 @@ run_matchpf: True
 run_robustmcs: True
 run_mapfeature: True
 run_speed: True
-run_dense_netcdf: False      # a dense [tracks, times] netCDF of a year of IDC is very large; the row tables (stats_format) are the output
+run_dense_netcdf: True       # the dense [tracks, times] netCDF file of the final statistics (mcs_tracks_final_<dates>.nc), next to the row tables
 run_monthly_stats: True      # monthly maps of the MCS and IDC precipitation and track statistics
 skip_completed_steps: False
 verify_step_outputs: True
