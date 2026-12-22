@@ -307,7 +307,14 @@ Ideal: a complete lifecycle with each stage once (cloud only and unorganized at 
 
 ## Differences from the IDL version
 
-The PyFLEXTRKR numbers are from a run of 2021 without `sl3d_noecho_fill` and without folding into IDC, and with the older folding rule (direct links to an MCS, hours outside its life not used).
+> **The PyFLEXTRKR numbers in this section are not from the current version.** Except for the row on no echo, they are from an earlier run of 2021, which differs in four ways:
+>
+> - no `sl3d_noecho_fill`;
+> - no folding into IDC;
+> - the older folding rule (direct links to an MCS, hours outside its life not used);
+> - an error in the cloud identification, fixed since then: in hours without any smoothed cold core (3-4 % of the hours), the pixels below 225 K were left out of the clouds.
+>
+> The current version with the recommended settings gives similar totals for 2021: 440 MCS and 91,448 IDC, with 5.4 % more MCS rain and 0.5 % more IDC rain than IDL. The effects in the table were not computed again.
 
 All numbers are for 2021 with the same input, unless noted. The two agree closely: 443 MCS against 472, the same total rain, 6 % more MCS rain and 2 % less IDC rain.
 
@@ -331,7 +338,7 @@ All numbers are for 2021 with the same input, unless noted. The two agree closel
 
 ## Test with the IDL settings
 
-Do the settings explain the differences, or does the Python code do something else? The year 2021 was run again with every setting and rule as in the IDL code. It was run twice: with short tracks folded into MCS only, as PyFLEXTRKR does, and folded into MCS and IDC, as IDL does.
+Do the settings explain the differences, or does the Python code do something else? The year 2021 was run again with every setting and rule as in the IDL code. It was run twice: with short tracks folded into MCS only, as PyFLEXTRKR did at that time, and folded into MCS and IDC, as IDL does. "Normal settings" is the earlier run described [above](#differences-from-the-idl-version). The two runs with the IDL settings do not have its error in the cloud identification.
 
 | 2021 | IDL | Normal settings | IDL settings | IDL settings and IDL folding |
 |---|---|---|---|---|
