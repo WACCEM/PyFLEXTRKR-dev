@@ -21,7 +21,7 @@ robustmcs_definition: mcsmip      # or feng21
 | | `mcsmip` | `feng21` |
 |---|---|---|
 | origin | MCSMIP / SAAG ([robustmcspf_saag.py](../pyflextrkr/robustmcspf_saag.py)) | Feng et al. (2021) ([robustmcspf.py](../pyflextrkr/robustmcspf.py)) |
-| PF major axis | between `mcs_pf_majoraxis_thresh` and `max_pf_majoraxis_thresh` for at least `mcs_pf_durationthresh` hours (gaps up to `mcs_pf_gap`) | the same |
+| PF major axis | between `mcs_pf_majoraxis_thresh` and `max_pf_majoraxis_thresh` for at least `mcs_pf_durationthresh` hours (at most `mcs_pf_gap` time steps from one time to the next; 1: no missing time) | the same |
 | rain | the largest PF maximum rain rate above `heavy_rainrate_thresh` for at least `mcs_pf_durationthresh` hours, and the total rain volume above `mcs_min_rainvol_thresh` for at least `mcs_volrain_duration_thresh` hours | the PF area, the PF mean rain rate and the PF rain rate skewness above values that grow linearly with the duration (`coefs_pf_area`, `coefs_pf_rr`, `coefs_pf_skew`) for at least `mcs_pf_durationthresh` hours, and the heavy rain share of the volume above a value that grows with the duration (`coefs_pf_heavyratio`) |
 | keys | `mcs_min_rainvol_thresh`, `mcs_volrain_duration_thresh`, `heavy_rainrate_thresh` | `coefs_pf_area`, `coefs_pf_rr`, `coefs_pf_skew`, `coefs_pf_heavyratio` |
 | fitted to a data set | no: simple thresholds | yes: the coefficients of [config_imerg_mcs_tbpf_example.yml](../config/config_imerg_mcs_tbpf_example.yml) are fitted to IMERG |

@@ -175,7 +175,7 @@ Nothing in the workflow assumes hourly data, but a few keys must follow the time
 - **`datatimeresolution`** must be the time step of the files, in hours (`0.5` for 30-minute data, `3.0` for 3-hourly data). The durations of
   the tracking are converted with it, and the monthly rain maps use it to turn rates (mm/h) into totals (mm) and counts of files into hours.
   The rain-map step compares it with the spacing of the files and stops if they differ, so a wrong value cannot scale the maps silently.
-- **Gaps in time steps.** `mcs_tb_gap` and `mcs_pf_gap` count time steps: with 30-minute data, `1` is 30 minutes; set `2` to keep one hour.
+- **Gaps in time steps.** `mcs_tb_gap` and `mcs_pf_gap` are the largest number of time steps from one time of a period to the next: `1` allows no missing time, `2` one. With 30-minute data `2` bridges one missing half hour, `3` a missing hour.
   Times without a file count too: with `1`, one missing file inside a track starts a new period of the duration tests.
 - **`timegap`** [hours]: a longer gap between two files restarts the tracks. Keep it larger than the time step.
 - **The file names** must hold the time to the minute if there is more than one file per hour (e.g. `time_format: yyyymodd_hhmm` for

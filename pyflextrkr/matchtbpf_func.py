@@ -580,11 +580,13 @@ def matchtbpf_singlefile(
                 "pf_accumrain": {
                     "long_name": "Accumulate precipitation of PF",
                     "units": "mm/h",
+                    "comments": "Sum of the rain rates of the pixels, not weighted by their area",
                     "_FillValue": fillval_f,
                 },
                 "pf_accumrainheavy": {
                     "long_name": "Accumulated heavy precipitation of PF",
                     "units": "mm/h",
+                    "comments": "Sum of the rain rates of the pixels, not weighted by their area",
                     "_FillValue": fillval_f,
                     "heavy_rainrate_threshold": heavy_rainrate_thresh,
                 },
@@ -596,11 +598,13 @@ def matchtbpf_singlefile(
                 "total_rain": {
                     "long_name": "Total precipitation under cold cloud shield (all rainfall included)",
                     "units": "mm/h",
+                    "comments": "Sum of the rain rates of the pixels, not weighted by their area",
                     "_FillValue": fillval_f,
                 },
                 "total_heavyrain": {
                     "long_name": "Total heavy precipitation under cold cloud shield",
                     "units": "mm/h",
+                    "comments": "Sum of the rain rates of the pixels, not weighted by their area",
                     "_FillValue": fillval_f,
                     "heavy_rainrate_threshold": heavy_rainrate_thresh,
                 },

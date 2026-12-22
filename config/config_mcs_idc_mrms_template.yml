@@ -112,7 +112,7 @@ sl3d_noecho_as_value: False            # True: the classification takes -99 as a
 sl3d_min_reflectivity: 0               # [dBZ] weaker echo is no echo in the classification (MRMS reports echo far below 0 dBZ), null: all the echo is used
 sl3d_noecho_fill: 0                    # [dBZ] value of observed pixels without echo (and of weaker echo) in the background of the peakedness test, as the radar
                                        # sensitivity in the Steiner code; pixels that the radar does not observe stay missing. null: no echo is left out of the background
-echotop_gap: 1                         # number of missing levels allowed in echo-top heights
+echotop_gap: 1                         # N bridges at most N-1 levels without echo in the echo-top heights (1: none)
 dbz_lowlevel_asl: 2.0                  # [km] level of reflectivity_lowlevel
 dbz_lowlevel_fill_height: 3            # [km] where the radar does not observe that level (high terrain), use the next level up to this height; null: no filling
 
@@ -155,13 +155,13 @@ mcs_tb_area_thresh: 60000              # [km^2]
 mcs_tb_duration_thresh: 6              # [hour]
 mcs_tb_split_duration: 6               # [hour] tracks shorter than this are folded into the MCS they split from if they live completely within it
 mcs_tb_merge_duration: 6               # [hour] tracks shorter than this are folded into the MCS they merge into if they live completely within it
-mcs_tb_gap: 1
+mcs_tb_gap: 1                          # [time steps] N bridges at most N-1 times that fail the area test (1: none)
 # MCS: radar precipitation feature
 robustmcs_definition: 'radar'
 mcs_pf_majoraxis_thresh: 100           # [km]
 mcs_pf_durationthresh: 6               # [hour] the PF (with convective 45-dBZ echo) must last at least this long
 mcs_pf_majoraxis_for_lifetime: 20      # [km]
-mcs_pf_gap: 1
+mcs_pf_gap: 1                          # [time steps] the same for the PF test
 # Isolated deep convection (IDC): the tracks that are not an MCS
 track_idc: True
 idc_tb_area_thresh: 0                  # [km^2] the cold cloud shield must be larger (0: one pixel on any grid)

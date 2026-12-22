@@ -52,14 +52,16 @@ from pyflextrkr.trackpcp_driver import months_of_period
 
 PERCENTILES = (50, 75, 90, 95)
 # Statistics of the track at every hour that are put on the CCS and on the PF: {name of the map: (column of the statistics, long name, units)}
-CCS_STATS = {"ccs_area": ("ccs_area", "area of the cold cloud shield", "km^2")}
+CCS_STATS = {
+    "ccs_area": ("ccs_area", "area of the cold cloud shield", "km^2"),
+    "total_volrain": ("total_volrain", "volumetric rain under the cold cloud shield", "mm/h km^2"),
+    "total_heavyvolrain": ("total_heavyvolrain", "volumetric heavy rain under the cold cloud shield", "mm/h km^2"),
+    "rainrate_heavyrain": ("rainrate_heavyrain", "mean heavy rain rate under the cold cloud shield", "mm/h"),
+}
 PF_STATS = {
     "pf_area": ("pf_area__0", "area of the largest PF", "km^2"),
     "pf_rainrate": ("pf_rainrate__0", "mean rain rate of the largest PF", "mm/h"),
     "pf_maxrainrate": ("pf_maxrainrate", "maximum rain rate of the PFs", "mm/h"),
-    "total_volrain": ("total_volrain", "volumetric rain under the cold cloud shield", "mm/h km^2"),
-    "total_heavyvolrain": ("total_heavyvolrain", "volumetric heavy rain under the cold cloud shield", "mm/h km^2"),
-    "rainrate_heavyrain": ("rainrate_heavyrain", "mean heavy rain rate", "mm/h"),
     "pf_corearea": ("pf_corearea__0", "area of the largest convective core", "km^2"),
     "pf_coremajoraxis": ("pf_coremajoraxis__0", "major axis of the largest convective core", "km"),
 }
@@ -408,6 +410,27 @@ def swath_maps(pairs, shape, track_type, lifetime, type_names, percentiles=None)
     return out
 
 
+def map_coordinates(ds):
+    """
+    The coordinates of the maps, from a pixel file with 1D or 2D coordinates (e.g., the grid of WRF).
+
+    Args:
+        ds: Xarray Dataset
+            Pixel-level file with lat and lon.
+
+    Returns:
+        lat, lon: arrays [y], [x]
+            Coordinates of the dimensions: for 2D coordinates those of the first column and row (as in the pixel files of idfeature).
+        coords_2d: dictionary
+            The 2D coordinates as latitude and longitude for the output Dataset; empty for 1D coordinates.
+    """
+    lat, lon = np.squeeze(ds["lat"].values), np.squeeze(ds["lon"].values)
+    if lat.ndim == 1:
+        return lat, lon, {}
+    return lat[:, 0], lon[0, :], {"latitude": (("lat", "lon"), lat, {"long_name": "Latitude", "units": "degrees_north"}),
+                                  "longitude": (("lat", "lon"), lon, {"long_name": "Longitude", "units": "degrees_east"})}
+
+
 def compute_monthly_stats(config, year, month, tracks, entries):
     """
     The maps of one month, written to statsmap_file(config, year, month).
@@ -471,7 +494,7 @@ def compute_monthly_stats(config, year, month, tracks, entries):
     # Amounts in mm, counts in hours, means over the hours with a value
     #########################################################################
     with xr.open_dataset(files[0]) as ds:
-        lat, lon = ds["lat"].values, ds["lon"].values
+        lat, lon, coords_2d = map_coordinates(ds)
         check_rate_units(ds["precipitation"].attrs.get("units"))
     shape = (len(lat), len(lon))
     nc = {"precipitation": (maps["precipitation"] * dt_hours, "Total precipitation", "mm"),
@@ -524,6 +547,7 @@ def compute_monthly_stats(config, year, month, tracks, entries):
         variables[var] = (dims, values[None].astype(np.float32), {"long_name": long_name, "units": units})
     variables["ntimes"] = (("time",), np.array([len(files)]), {"long_name": "Number of pixel-level files in the month", "units": "count"})
     dsout = xr.Dataset(variables, coords={
+        **coords_2d,
         "time": (("time",), [start], {"long_name": "First second of the month", "units": "seconds since 1970-01-01 00:00:00"}),
         "lat": (("lat",), lat, {"long_name": "Latitude", "units": "degrees_north"}),
         "lon": (("lon",), lon, {"long_name": "Longitude", "units": "degrees_east"}),

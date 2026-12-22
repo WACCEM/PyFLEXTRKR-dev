@@ -26,6 +26,21 @@ import pandas as pd
 import xarray as xr
 
 
+def minutes_apart(minute, other):
+    """
+    Distance of two minutes of the hour on the clock: minute 59 is 1 minute from minute 0.
+
+    Args:
+        minute, other: int or int array
+            Minutes of the hour (0-59).
+
+    Returns:
+        distance: int or int array
+            0 to 30 minutes.
+    """
+    return np.abs((minute - other + 30) % 60 - 30)
+
+
 def source_filename(source, timestamp):
     """
     Name of the file of a source at a time.
@@ -251,9 +266,7 @@ def add_input_sources(ds, config):
     # One time per file: the one closest to the minute of the hour
     if minute is not None and ds.sizes[time_dimname] > 1:
         minutes = ds[time_dimname].dt.minute.values
-        # (distance on the clock: minute 59 is 1 minute from minute 0)
-        distance = np.abs((minutes - minute + 30) % 60 - 30)
-        ds = ds.isel({time_dimname: [int(np.argmin(distance))]})
+        ds = ds.isel({time_dimname: [int(np.argmin(minutes_apart(minutes, minute)))]})
 
     missing = []
     if len(sources) > 0:

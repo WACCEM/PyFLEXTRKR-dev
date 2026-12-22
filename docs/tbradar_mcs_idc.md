@@ -224,6 +224,7 @@ python config/generate_mcs_idc_year_jobs.py --sources mrms --years 2021-2026 --r
 | `track_type` | 1 MCS, 2 IDC |
 | `idc_source` | 0 MCS; 1 IDC from its Tb; 2 large and long-lived in Tb, but it fails the radar test of the MCS. Leave out 2 to keep only small or short storms |
 | `lifecycle_stage`, `lifecycle_cycle` (per hour) and `lifecycle_*` (per track) | Lifecycle stages of the MCS, fill for IDC ([Lifecycle stages](#lifecycle-stages)) |
+| `total_rainvolume`, `total_heavyrainvolume`, `conv_rainvolume`, `strat_rainvolume` and `pf_rainvolume`, `pf_heavyrainvolume`, `pf_ccrainvolume`, `pf_sfrainvolume` (per hour) | Rain volume [m³/h]: rain rate times pixel area, for the cold cloud shield and for every PF. The older `total_rain`, `conv_rain`, `pf_accumrain`, `pf_ccrainamount`, ... are sums of the rain rates of the pixels [mm/h] without their area, which is 10.5 to 14.8 km² over CONUS |
 | `mcs_number` | The sequential number of the MCS tracks of the file: 1, 2, 3, ... in the order of the tracks, 0 for IDC. The same as in the radar MCS tracking. The pixel-level files have it as a map on the mask of every MCS (`mapfeature_mcs_number_varname`) |
 
 ### Monthly maps
@@ -237,6 +238,7 @@ python config/generate_mcs_idc_year_jobs.py --sources mrms --years 2021-2026 --r
 
 - **Number of tracks** (`number_ccs`, `number_pf`): a track counts once at a pixel, however long it stays. The PF is the rain above `pcp_thresh` under the CCS.
 - **Speed**: the mean over the hours that have a speed (`speed_count`).
+- **Statistics of the cloud shield** (`ccs_area`, `total_volrain`, `total_heavyvolrain`, `rainrate_heavyrain`) are on all pixels of the CCS, those of the PF and the speed on the pixels of the PF. Before December 2026 the three rain statistics of the CCS were on the PF pixels.
 - **Months**: a track that lives in two months counts in both.
 
 ## Lifecycle stages
@@ -277,7 +279,9 @@ The attributes of the variables and the global attributes (`mcs_lifecycle_*`) gi
 **Things to know:**
 
 - An MCS whose largest convective core never reaches 100 km has no genesis and no mature stage (8.3 %). It is still an MCS by the radar test of the cloud shield.
-- An hour without convective area is stage 1, also after genesis.
+- An hour without convective area is stage 1 before genesis, and between genesis and the first mature stage. Within a mature stage it is mature, and after it decay.
+- The convective and stratiform areas are the sums over the largest `nmaxpf` (10) PFs. About 70 % of the MCS hours have more PFs, and the area of the smaller ones is left out.
+- Mature hours before and after more missing hours than `mcs_lifecycle_gap_hour` are two mature stages (from December 2026).
 - With hourly data there is no smoothing (`mcs_lifecycle_smooth_hour: 0.5` is one sample).
 
 **Example: MCS 120, GridRad v3, 14-16 May 2008.** It starts unorganized; genesis after 4 h, when the largest core reaches 100 km; mature after 9 h, when the stratiform area also reaches the median of the track; decay after 23 h. A merging cloud joins it at 20 h (circle in (b) and (e)).

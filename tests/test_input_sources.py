@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 import xarray as xr
 
-from pyflextrkr.input_sources import (add_input_sources, check_input_variables, fill_missing_variables, select_pass_variables,
+from pyflextrkr.input_sources import (add_input_sources, check_input_variables, fill_missing_variables, minutes_apart, select_pass_variables,
                                       warn_unchecked_sources)
 
 LAT, LON = np.arange(30, 32, 0.5), np.arange(-100, -97, 0.5)
@@ -129,3 +129,8 @@ def test_one_warning_for_sources_without_coordinates(setup, caplog):
     assert warn_unchecked_sources(config, T0) == {"stageiv": ["latitude", "longitude", "time"]}
     assert "stageiv: the files have no latitude, longitude, time" in caplog.text and "era5" not in caplog.text
     assert warn_unchecked_sources(dict(config, input_sources=None), T0) == {}
+
+
+def test_minutes_apart_goes_around_the_hour():
+    """Minute 58 is 2 minutes from the full hour (idclouds_hourly: 1 skipped such times)."""
+    assert [int(minutes_apart(m, 0)) for m in (0, 2, 30, 58)] == [0, 2, 30, 2] and minutes_apart(1, 59) == 2 and minutes_apart(29, 30) == 1

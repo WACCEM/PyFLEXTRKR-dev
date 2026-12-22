@@ -14,7 +14,7 @@ LAT, LON = np.linspace(30.0, 34.0, NY), np.linspace(-100.0, -95.0, NX)
 MATCH = {"tb_pf": matchtbpf_func.matchtbpf_singlefile, "tb_pf_radar3d": matchtbradar_func.matchtbpf_singlefile}
 
 
-def run(path, kind, cloud, rain, core=None, reflectivity=50.0, **overrides):
+def run(path, kind, cloud, rain, core=None, reflectivity=50.0, everything=False, **overrides):
     """
     Write a cloudid file with one cloud and run the matching function on it.
 
@@ -31,6 +31,8 @@ def run(path, kind, cloud, rain, core=None, reflectivity=50.0, **overrides):
             Pixels of convective cores.
         reflectivity: float (default: 50)
             Reflectivity in the cores [dBZ].
+        everything: bool (default: False)
+            Return everything that the function returns (statistics, attributes, ...), not only the statistics.
         **overrides:
             Config keys to change.
 
@@ -52,7 +54,8 @@ def run(path, kind, cloud, rain, core=None, reflectivity=50.0, **overrides):
               "landmask_filename": "", "landfrac_thresh": [0, 90]}
     config.update(overrides)
     none = np.zeros((1, 5), dtype=int)
-    return MATCH[kind](filename, np.array([1]), none, none, config)[0]
+    out = MATCH[kind](filename, np.array([1]), none, none, config)
+    return out if everything else out[0]
 
 
 @pytest.mark.parametrize("kind", list(MATCH))
@@ -108,3 +111,42 @@ def test_the_domain_is_rolled_only_in_a_periodic_direction(tmp_path, kind):
         np.testing.assert_array_equal(np.asarray(got[name]), np.asarray(want[name]), err_msg=name)
     # With a periodic y direction the two parts are one PF
     assert want["pf_npf"][0] == 2 and rolled["pf_npf"][0] == 1
+
+
+@pytest.mark.parametrize("area_method", ["fixed", "latlon"])
+def test_rain_volumes_are_rain_rate_times_pixel_area(tmp_path, monkeypatch, area_method):
+    """Volumes in m^3/h (1 mm/h on 1 km^2 is 1000 m^3/h) of the cloud and of every PF, for equal and for different pixel areas."""
+    area = np.full((NY, NX), 100.0) if area_method == "fixed" else np.linspace(140.0, 60.0, NY)[:, None] * np.ones((1, NX))
+    monkeypatch.setattr(matchtbradar_func, "get_pixel_area", lambda config: area)
+    # Two PFs in one cloud, each with a core (convective) and heavy rain in a part of it, the rest is stratiform
+    cloud, rain, core = np.zeros((NY, NX), dtype=bool), np.zeros((NY, NX)), np.zeros((NY, NX), dtype=bool)
+    cloud[1:39, 1:49] = True
+    boxes = [(slice(3, 20), slice(4, 30)), (slice(25, 36), slice(10, 25))]
+    for (y, x), rate in zip(boxes, (4.0, 7.0)):
+        rain[y, x] = rate
+        core[y.start:y.start + 5, x] = True
+        rain[y.start, x] = 30.0
+    stats = run(tmp_path, "tb_pf_radar3d", cloud, rain, core, area_method=area_method)
+    volume = lambda where: (1000.0 * rain * area)[where].sum()
+    assert stats["pf_npf"][0] == 2
+    np.testing.assert_allclose([stats[f"{v}rainvolume"][0] for v in ("total_", "total_heavy", "conv_", "strat_")],
+                               [volume(cloud), volume(rain > 10), volume(core), volume((rain > 0) & ~core)])
+    # Loop over the PFs, the largest first
+    for i, box in enumerate(boxes):
+        inside = np.zeros((NY, NX), dtype=bool)
+        inside[box] = True
+        np.testing.assert_allclose([stats[f"pf_{v}rainvolume"][0, i] for v in ("", "heavy", "cc", "sf")],
+                                   [volume(inside), volume(inside & (rain > 10)), volume(inside & core), volume(inside & ~core)])
+    # The same total as total_volrain [mm/h km^2]; the sums of the rain rates have no area and say so
+    np.testing.assert_allclose(stats["total_rainvolume"], 1000.0 * stats["total_volrain"])
+    assert np.isnan(stats["pf_rainvolume"][0, 2])
+
+
+def test_attributes_of_the_rain_sums(tmp_path):
+    """Every sum of rain rates names the volume variable, which exists with the unit m^3/h."""
+    cloud, rain = np.ones((NY, NX), dtype=bool), np.full((NY, NX), 5.0)
+    attrs = run(tmp_path, "tb_pf_radar3d", cloud, rain, everything=True)[1]
+    sums = ("total_rain", "total_heavyrain", "conv_rain", "strat_rain", "pf_accumrain", "pf_accumrainheavy", "pf_ccrainamount", "pf_sfrainamount")
+    for name in sums:
+        assert "not weighted by their area" in attrs[name]["comments"]
+        assert attrs[attrs[name]["comments"].split("with area: ")[1]]["units"] == "m^3/h"

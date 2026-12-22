@@ -49,8 +49,8 @@ def feng21_mcs_periods(pf_majoraxis, pf_area, pf_rainrate, pf_skewness, volrain_
     """
     The robust MCS test of one track by the definition of Feng et al. (2021): at which times is it an MCS?
 
-    The times with a PF major axis in [mcs_pf_majoraxis_thresh, max_pf_majoraxis_thresh] are split into periods at gaps of more than
-    mcs_pf_gap time steps; a period lasting at least mcs_pf_durationthresh hours is an MCS period if the PF area, rain rate and
+    The times with a PF major axis in [mcs_pf_majoraxis_thresh, max_pf_majoraxis_thresh] are split into periods where the next one is more than
+    mcs_pf_gap time steps later (1: a period has no missing time); a period lasting at least mcs_pf_durationthresh hours is an MCS period if the PF area, rain rate and
     skewness are above the values fitted to its duration (coefs_pf_area, coefs_pf_rr, coefs_pf_skew) for at least that many hours and
     the heavy rain makes more than the fitted fraction (coefs_pf_heavyratio) of the rain volume.
 
@@ -110,8 +110,8 @@ def mcsmip_mcs_periods(pf_majoraxis, pf_maxrainrate, volrain_all, time_res, para
     """
     The robust MCS test of one track by the MCSMIP definition: at which times is it an MCS?
 
-    The times with a PF major axis in [mcs_pf_majoraxis_thresh, max_pf_majoraxis_thresh] are split into periods at gaps of more than
-    mcs_pf_gap time steps; a period lasting at least mcs_pf_durationthresh hours is an MCS period if the maximum rain rate is above
+    The times with a PF major axis in [mcs_pf_majoraxis_thresh, max_pf_majoraxis_thresh] are split into periods where the next one is more than
+    mcs_pf_gap time steps later (1: a period has no missing time); a period lasting at least mcs_pf_durationthresh hours is an MCS period if the maximum rain rate is above
     heavy_rainrate_thresh for at least mcs_pf_durationthresh hours and the rain volume is above mcs_min_rainvol_thresh for at least
     mcs_volrain_duration_thresh hours.
 
@@ -164,7 +164,7 @@ def radar_mcs_periods(pf_majoraxis, pf_cc45area, time_res, params, steps=None):
     The robust MCS test of one track by the radar definition: at which times is it an MCS?
 
     The times when the largest PF has a major axis of at least mcs_pf_majoraxis_thresh and convective echo of at least 45 dBZ are split
-    into periods at gaps of more than mcs_pf_gap time steps. A period of at least mcs_pf_durationthresh hours is an MCS period
+    into periods where the next one is more than mcs_pf_gap time steps later (1: no missing time). A period of at least mcs_pf_durationthresh hours is an MCS period
     (robustmcs_radar.define_robust_mcs_radar). mcs_pf_durationthresh: 6 with hourly data is the "longer than 5 hours" of Feng et al. (2019).
 
     Args:
@@ -298,7 +298,7 @@ def radar_lifecycle(conv_area, line, strat_area, basetime, offsets, stage_track,
         track_vars["lifecycle_evaluated"][nt] = 1
         # The single method: mature segments and the natural upscale growth
         if single:
-            track_vars["lifecycle_nmature"][nt] = mature_segments(stage)
+            track_vars["lifecycle_nmature"][nt] = mature_segments(stage, cycle)
             track_vars["lifecycle_erratic_flag"][nt] = int(track_vars["lifecycle_nmature"][nt] >= 2)
             upscale, *times = upscale_growth(stage, time_hours, params["mcs_upscale_min_mature_hour"])
             track_vars["lifecycle_upscale_flag"][nt] = upscale

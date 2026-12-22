@@ -99,7 +99,7 @@ updraft_ReflGradiant_Thresh:  8.0
 updraft_ReflGradiant_MaxHeight:  7.0
 # Composite reflectivity threshold [dBZ] to be updraft
 updraft_CompRefl_Thresh:  40.0
-# Number of vertical level gaps allowed in calculating echo-top height
+# Echo-top height: N bridges at most N-1 vertical levels without echo (1: none)
 echotop_gap: 1
 # Height level (ASL) to save 2D reflectivity [km]
 dbz_lowlevel_asl: 2.0

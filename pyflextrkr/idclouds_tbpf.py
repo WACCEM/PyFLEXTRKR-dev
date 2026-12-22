@@ -7,7 +7,7 @@ import pandas as pd
 from scipy.ndimage import label, filters
 from astropy.convolution import Box2DKernel, convolve
 from pyflextrkr import netcdf_io as net
-from pyflextrkr.input_sources import add_input_sources, fill_missing_variables, select_pass_variables
+from pyflextrkr.input_sources import add_input_sources, fill_missing_variables, select_pass_variables, minutes_apart
 from pyflextrkr.ftfunctions import olr_to_tb
 from pyflextrkr.futyan3 import futyan3
 from pyflextrkr.label_and_grow_features import label_and_grow_features
@@ -327,7 +327,7 @@ def idclouds_tbpf(
         # within the allowed difference from idclouds_dt_thresh
         # If so proceed, otherwise, skip this time
         if idclouds_hourly == 1:
-            if np.absolute(iminute - idclouds_minute) < idclouds_dt_thresh:
+            if minutes_apart(iminute, idclouds_minute) < idclouds_dt_thresh:
                 idclouds_proceed = 1
             else:
                 idclouds_proceed = 0

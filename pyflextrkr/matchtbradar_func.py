@@ -12,6 +12,10 @@ from pyflextrkr.ftfunctions import sort_renumber, get_cloud_boundary, circular_m
 from pyflextrkr.ft_utilities import subset_ds_geolimit, get_pixel_area, remove_features_below_local_min
 from pyflextrkr.feature_shape import box_grid_step_vectors, feature_shape_km
 
+# 1 mm/h on 1 km^2 is 1000 m^3/h
+MM_KM2_TO_M3 = 1000.0
+
+
 def cloud_box_map(field, ypix, xpix, box_y, box_x, box_shape):
     """
     The values of a field at the pixels of one cloud, in the box around the cloud.
@@ -162,6 +166,10 @@ def matchtbpf_singlefile(
                 "rainrate_heavyrain",
                 "conv_rain",
                 "strat_rain",
+                "total_rainvolume",
+                "total_heavyrainvolume",
+                "conv_rainvolume",
+                "strat_rainvolume",
                 "pf_ncore",
             ]
             pf_npf = np.full(nmatchcloud, fillval, dtype=np.int16)
@@ -195,6 +203,15 @@ def matchtbpf_singlefile(
             # Radar PF variables
             conv_rain = np.full(nmatchcloud, fillval_f, dtype=float)
             strat_rain = np.full(nmatchcloud, fillval_f, dtype=float)
+            # Rain volumes [m^3/h]: rain rate times pixel area
+            total_rainvolume = np.full(nmatchcloud, fillval_f, dtype=float)
+            total_heavyrainvolume = np.full(nmatchcloud, fillval_f, dtype=float)
+            conv_rainvolume = np.full(nmatchcloud, fillval_f, dtype=float)
+            strat_rainvolume = np.full(nmatchcloud, fillval_f, dtype=float)
+            pf_rainvolume = np.full((nmatchcloud, nmaxpf), fillval_f, dtype=float)
+            pf_heavyrainvolume = np.full((nmatchcloud, nmaxpf), fillval_f, dtype=float)
+            pf_ccrainvolume = np.full((nmatchcloud, nmaxpf), fillval_f, dtype=float)
+            pf_sfrainvolume = np.full((nmatchcloud, nmaxpf), fillval_f, dtype=float)
             pf_ccarea = np.full((nmatchcloud, nmaxpf), fillval_f, dtype=float)
             pf_sfarea = np.full((nmatchcloud, nmaxpf), fillval_f, dtype=float)
             pf_ccrainrate = np.full((nmatchcloud, nmaxpf), fillval_f, dtype=float)
@@ -364,6 +381,13 @@ def matchtbpf_singlefile(
                     strat_mask = (sub_sl3d_map == 3)
                     conv_rain[imatchcloud] = np.nansum(sub_rainrate_map[conv_mask])
                     strat_rain[imatchcloud] = np.nansum(sub_rainrate_map[strat_mask])
+                    # Rain volumes [m^3/h] of the same pixels
+                    rain_volume_map = MM_KM2_TO_M3 * sub_rainrate_map * (pixel_radius ** 2 if sub_pixel_area is None else sub_pixel_area)
+                    total_rainvolume[imatchcloud] = np.nansum(rain_volume_map)
+                    if len(idx_heavyrain[0]) > 0:
+                        total_heavyrainvolume[imatchcloud] = np.nansum(rain_volume_map[idx_heavyrain])
+                    conv_rainvolume[imatchcloud] = np.nansum(rain_volume_map[conv_mask])
+                    strat_rainvolume[imatchcloud] = np.nansum(rain_volume_map[strat_mask])
 
                     ######################################################
                     # Derive individual convective core statistics
@@ -606,6 +630,10 @@ def matchtbpf_singlefile(
                                 pf_stats_dict["pfccrainamount"][0:npf_save]
                             pf_sfrainamount[imatchcloud, 0:npf_save] = \
                                 pf_stats_dict["pfsfrainamount"][0:npf_save]
+                            pf_rainvolume[imatchcloud, 0:npf_save] = pf_stats_dict["pfrainvolume"][0:npf_save]
+                            pf_heavyrainvolume[imatchcloud, 0:npf_save] = pf_stats_dict["pfheavyrainvolume"][0:npf_save]
+                            pf_ccrainvolume[imatchcloud, 0:npf_save] = pf_stats_dict["pfccrainvolume"][0:npf_save]
+                            pf_sfrainvolume[imatchcloud, 0:npf_save] = pf_stats_dict["pfsfrainvolume"][0:npf_save]
                             pf_ccmaxechotop10[imatchcloud, 0:npf_save] = \
                                 pf_stats_dict["pfccmaxechotop10"][0:npf_save]
                             pf_ccmaxechotop20[imatchcloud, 0:npf_save] = \
@@ -666,6 +694,15 @@ def matchtbpf_singlefile(
                 "pf_sfrainrate": pf_sfrainrate,
                 "pf_ccrainamount": pf_ccrainamount,
                 "pf_sfrainamount": pf_sfrainamount,
+                # Rain volumes
+                "total_rainvolume": total_rainvolume,
+                "total_heavyrainvolume": total_heavyrainvolume,
+                "conv_rainvolume": conv_rainvolume,
+                "strat_rainvolume": strat_rainvolume,
+                "pf_rainvolume": pf_rainvolume,
+                "pf_heavyrainvolume": pf_heavyrainvolume,
+                "pf_ccrainvolume": pf_ccrainvolume,
+                "pf_sfrainvolume": pf_sfrainvolume,
                 "pf_ccmaxechotop10": pf_ccmaxechotop10,
                 "pf_ccmaxechotop20": pf_ccmaxechotop20,
                 "pf_ccmaxechotop30": pf_ccmaxechotop30,
@@ -786,11 +823,13 @@ def matchtbpf_singlefile(
                 "pf_accumrain": {
                     "long_name": "Accumulate precipitation of PF",
                     "units": "mm/h",
+                    "comments": "Sum of the rain rates of the pixels, not weighted by their area; with area: pf_rainvolume",
                     "_FillValue": fillval_f,
                 },
                 "pf_accumrainheavy": {
                     "long_name": "Accumulated heavy precipitation of PF",
                     "units": "mm/h",
+                    "comments": "Sum of the rain rates of the pixels, not weighted by their area; with area: pf_heavyrainvolume",
                     "_FillValue": fillval_f,
                     "heavy_rainrate_threshold": heavy_rainrate_thresh,
                 },
@@ -802,11 +841,13 @@ def matchtbpf_singlefile(
                 "total_rain": {
                     "long_name": "Total precipitation under cold cloud shield (all rainfall included)",
                     "units": "mm/h",
+                    "comments": "Sum of the rain rates of the pixels, not weighted by their area; with area: total_rainvolume",
                     "_FillValue": fillval_f,
                 },
                 "total_heavyrain": {
                     "long_name": "Total heavy precipitation under cold cloud shield",
                     "units": "mm/h",
+                    "comments": "Sum of the rain rates of the pixels, not weighted by their area; with area: total_heavyrainvolume",
                     "_FillValue": fillval_f,
                     "heavy_rainrate_threshold": heavy_rainrate_thresh,
                 },
@@ -842,11 +883,13 @@ def matchtbpf_singlefile(
                 "conv_rain": {
                     "long_name": "Convective rain amount",
                     "units": "mm/h",
+                    "comments": "Sum of the rain rates of the pixels, not weighted by their area; with area: conv_rainvolume",
                     "_FillValue": fillval_f,
                 },
                 "strat_rain": {
                     "long_name": "Stratiform rain amount",
                     "units": "mm/h",
+                    "comments": "Sum of the rain rates of the pixels, not weighted by their area; with area: strat_rainvolume",
                     "_FillValue": fillval_f,
                 },
                 "pf_ccarea": {
@@ -872,11 +915,56 @@ def matchtbpf_singlefile(
                 "pf_ccrainamount": {
                     "long_name": "PF convective rain amount",
                     "units": "mm/h",
+                    "comments": "Sum of the rain rates of the pixels, not weighted by their area; with area: pf_ccrainvolume",
                     "_FillValue": fillval_f,
                 },
                 "pf_sfrainamount": {
                     "long_name": "PF stratiform rain amount",
                     "units": "mm/h",
+                    "comments": "Sum of the rain rates of the pixels, not weighted by their area; with area: pf_sfrainvolume",
+                    "_FillValue": fillval_f,
+                },
+                # Rain volumes: rain rate times pixel area
+                "total_rainvolume": {
+                    "long_name": "Rain volume under cold cloud shield (all rainfall included)",
+                    "units": "m^3/h",
+                    "_FillValue": fillval_f,
+                },
+                "total_heavyrainvolume": {
+                    "long_name": "Heavy rain volume under cold cloud shield",
+                    "units": "m^3/h",
+                    "_FillValue": fillval_f,
+                    "heavy_rainrate_threshold": heavy_rainrate_thresh,
+                },
+                "conv_rainvolume": {
+                    "long_name": "Convective rain volume under cold cloud shield",
+                    "units": "m^3/h",
+                    "_FillValue": fillval_f,
+                },
+                "strat_rainvolume": {
+                    "long_name": "Stratiform rain volume under cold cloud shield",
+                    "units": "m^3/h",
+                    "_FillValue": fillval_f,
+                },
+                "pf_rainvolume": {
+                    "long_name": "Rain volume of PF",
+                    "units": "m^3/h",
+                    "_FillValue": fillval_f,
+                },
+                "pf_heavyrainvolume": {
+                    "long_name": "Heavy rain volume of PF",
+                    "units": "m^3/h",
+                    "_FillValue": fillval_f,
+                    "heavy_rainrate_threshold": heavy_rainrate_thresh,
+                },
+                "pf_ccrainvolume": {
+                    "long_name": "PF convective rain volume",
+                    "units": "m^3/h",
+                    "_FillValue": fillval_f,
+                },
+                "pf_sfrainvolume": {
+                    "long_name": "PF stratiform rain volume",
+                    "units": "m^3/h",
                     "_FillValue": fillval_f,
                 },
                 "pf_ccmaxechotop10": {
@@ -1403,6 +1491,12 @@ def calc_pf_stats(
     pfsfrainrate = np.full(npf_save, fillval_f, dtype=float)
     pfccrainamount = np.full(npf_save, fillval_f, dtype=float)
     pfsfrainamount = np.full(npf_save, fillval_f, dtype=float)
+    # Rain volume [m^3/h] of every pixel (rain rate times pixel area), and of the PFs
+    rain_volume_map = MM_KM2_TO_M3 * sub_rainrate_map * (pixel_radius ** 2 if sub_pixel_area is None else sub_pixel_area)
+    pfrainvolume = np.full(npf_save, fillval_f, dtype=float)
+    pfheavyrainvolume = np.full(npf_save, fillval_f, dtype=float)
+    pfccrainvolume = np.full(npf_save, fillval_f, dtype=float)
+    pfsfrainvolume = np.full(npf_save, fillval_f, dtype=float)
     pfccmaxechotop10 = np.full(npf_save, fillval_f, dtype=float)
     pfccmaxechotop20 = np.full(npf_save, fillval_f, dtype=float)
     pfccmaxechotop30 = np.full(npf_save, fillval_f, dtype=float)
@@ -1498,7 +1592,9 @@ def calc_pf_stats(
             if np.ptp(sub_rainrate_map[iipfy, iipfx]) > 0:
                 pfskewness[ipf - 1] = skew(sub_rainrate_map[iipfy[:], iipfx[:]])
             pfaccumrain[ipf - 1] = np.nansum(sub_rainrate_map[iipfy[:], iipfx[:]])
+            pfrainvolume[ipf - 1] = np.nansum(rain_volume_map[iipfy, iipfx])
             if iipfnpix_heavy > 0:
+                pfheavyrainvolume[ipf - 1] = np.nansum(rain_volume_map[iipfy_heavy, iipfx_heavy])
                 pfaccumrainheavy[ipf - 1] = np.nansum(
                     sub_rainrate_map[iipfy_heavy[:], iipfx_heavy[:]]
                 )
@@ -1518,9 +1614,11 @@ def calc_pf_stats(
             if iipfnpix_cc > 0:
                 pfccrainrate[ipf - 1] = np.nanmean(sub_rainrate_map[iipfy_cc, iipfx_cc])
                 pfccrainamount[ipf - 1] = np.nansum(sub_rainrate_map[iipfy_cc, iipfx_cc])
+                pfccrainvolume[ipf - 1] = np.nansum(rain_volume_map[iipfy_cc, iipfx_cc])
             if iipfnpix_sf > 0:
                 pfsfrainrate[ipf - 1] = np.nanmean(sub_rainrate_map[iipfy_sf, iipfx_sf])
                 pfsfrainamount[ipf - 1] = np.nansum(sub_rainrate_map[iipfy_sf, iipfx_sf])
+                pfsfrainvolume[ipf - 1] = np.nansum(rain_volume_map[iipfy_sf, iipfx_sf])
 
             # Convective echotop height statistics
             if iipfnpix_cc > 0:
@@ -1709,6 +1807,10 @@ def calc_pf_stats(
         "pfsfrainrate": pfsfrainrate,
         "pfccrainamount": pfccrainamount,
         "pfsfrainamount": pfsfrainamount,
+        "pfrainvolume": pfrainvolume,
+        "pfheavyrainvolume": pfheavyrainvolume,
+        "pfccrainvolume": pfccrainvolume,
+        "pfsfrainvolume": pfsfrainvolume,
         "pfccmaxechotop10": pfccmaxechotop10,
         "pfccmaxechotop20": pfccmaxechotop20,
         "pfccmaxechotop30": pfccmaxechotop30,

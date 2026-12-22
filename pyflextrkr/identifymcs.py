@@ -366,7 +366,7 @@ def identify_mcs_tracks(
         mcs_tb_area_thresh: float
             Area threshold for MCS cold cloud shield
         timegap: float
-            Maximum allowed time gap between continuous periods
+            Largest number of time steps from one time to the next in one period: 1 joins only consecutive times
         time_resolution: float
             Time resolution of the data
         duration_thresh: float

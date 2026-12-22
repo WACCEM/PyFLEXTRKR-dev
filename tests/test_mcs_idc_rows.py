@@ -7,7 +7,8 @@ import xarray as xr
 
 from pyflextrkr.ft_utilities import time_steps
 from pyflextrkr.identifymcs_tb_rows import fold_tb_fragments, idc_candidates, tb_fragment_links
-from pyflextrkr.monthly_stats_driver import accumulate_files, add_results, stats_level, swath_maps
+from pyflextrkr.mapfeature_func import map_feature
+from pyflextrkr.monthly_stats_driver import CCS_STATS, PF_STATS, accumulate_files, add_results, map_coordinates, stats_level, swath_maps
 from pyflextrkr.robustmcs_rows import define_robust_mcs_pf_rows, idc_periods, lifecycle_params, radar_lifecycle, radar_mcs_periods
 from pyflextrkr.rowstats import TableBuilder, read_tables
 from synthetic_tbpf import random_pf_stats_file, tb_config
@@ -182,7 +183,7 @@ def pixel_files(tmp_path):
         # Track 3 (0-based) has no statistics in the second hour, and track 0 no speed in the first
         tracks = np.array([2, 0, 1] if i == 1 else [0, 1, 2, 3])
         speed = np.where((tracks == 0) & (i == 0), np.nan, tracks + 10.0 * i)
-        stats.append(dict(track=tracks, ccs_area=tracks * 100.0 + i, speed=speed, uspeed=speed, vspeed=-speed, mcsstage=tracks == 1,
+        stats.append(dict(track=tracks, ccs_area=tracks * 100.0 + i, total_volrain=tracks * 10.0 + i, pf_area=tracks * 5.0 + i, speed=speed, uspeed=speed, vspeed=-speed, mcsstage=tracks == 1,
                           started=np.where(i == 0, 1.0, np.nan) * np.ones(len(tracks)), genesis=np.where((tracks == 1) & (i == 1), 1.0, np.nan)))
         files.append(f)
         fields.append((cloud, pf, np.nan_to_num(rain), tb, sl3d))
@@ -209,17 +210,22 @@ def test_monthly_accumulation(pixel_files):
         np.testing.assert_allclose(maps[f"{name}_precipitation"], np.where(wet, rain, 0).sum(0), rtol=1e-5)
         np.testing.assert_allclose(maps[f"{name}_conv_precipitation"], np.where(wet & np.isin(sl3d, (1, 2)), rain, 0).sum(0), rtol=1e-5)
         np.testing.assert_allclose(maps[f"{name}_tb_sum"], np.where(mine, tb, 0).sum(0), rtol=1e-5)
-        speed_sum, speed_n, area, genesis = (np.zeros((6, 8)) for _ in range(4))
+        speed_sum, speed_n, area, genesis, volume, pf_area = (np.zeros((6, 8)) for _ in range(6))
         for i, s in enumerate(stats):
             for j, t in enumerate(s["track"]):
                 if t + 1 in members:
                     here = cloud[i] == t + 1
                     area += here * s["ccs_area"][j]
+                    volume += here * s["total_volrain"][j]
+                    pf_area += (pf[i] == t + 1) * s["pf_area"][j]
                     genesis += here * np.nan_to_num(s["genesis"][j])
                     if np.isfinite(s["speed"][j]):
                         speed_sum += (pf[i] == t + 1) * s["speed"][j]
                         speed_n += pf[i] == t + 1
         np.testing.assert_allclose(maps[f"{name}_ccs_area_sum"], area, rtol=1e-5)
+        # Statistics of the whole cloud shield are on its pixels, those of the PF on the PF
+        np.testing.assert_allclose(maps[f"{name}_total_volrain_sum"], volume, rtol=1e-5)
+        np.testing.assert_allclose(maps[f"{name}_pf_area_sum"], pf_area, rtol=1e-5)
         np.testing.assert_allclose(maps[f"{name}_speed_sum"], speed_sum, rtol=1e-5)
         np.testing.assert_array_equal(maps[f"{name}_speed_count"], speed_n)
         if code == 1:
@@ -255,3 +261,38 @@ def test_basic_level(pixel_files):
     assert stats_level({"monthly_stats_level": "basic"}) and not stats_level({})
     with pytest.raises(ValueError):
         stats_level({"monthly_stats_level": "few"})
+
+
+def test_map_coordinates_of_1d_and_2d_grids():
+    """The maps of a 2D grid keep the 2D coordinates and get 1D ones for the dimensions."""
+    lat, lon = np.linspace(30, 32, 6), np.linspace(-100, -97, 8)
+    lon2d, lat2d = np.meshgrid(lon, lat)
+    # (a dictionary of arrays stands for the pixel file)
+    got = map_coordinates({"lat": xr.DataArray(lat), "lon": xr.DataArray(lon)})
+    np.testing.assert_array_equal(got[0], lat)
+    assert got[2] == {}
+    got = map_coordinates({"lat": xr.DataArray(lat2d + 0.01 * lon2d), "lon": xr.DataArray(lon2d)})
+    np.testing.assert_allclose(got[0], lat - 1.0)
+    np.testing.assert_array_equal(got[1], lon)
+    np.testing.assert_array_equal(got[2]["longitude"][1], lon2d)
+    # Statistics of the cloud shield are not in the group of the PF
+    assert {"total_volrain", "total_heavyvolrain", "rainrate_heavyrain"} <= set(CCS_STATS) and not set(CCS_STATS) & set(PF_STATS)
+
+
+@pytest.mark.parametrize("with_type", [True, False])
+def test_the_track_type_map_is_optional(tmp_path, with_type):
+    """mapfeature_track_class_varname: null (no type for the map step) gives pixel files without track_type, not an error."""
+    cloud = np.zeros((1, 6, 8), dtype=np.int32)
+    cloud[0, 1:3, 1:4], cloud[0, 4:, 5:] = 1, 2
+    fields = {"feature_number": cloud, "precipitation": np.full(cloud.shape, 3.0, np.float32), "reflectivity_comp": np.full(cloud.shape, 30.0, np.float32)}
+    ds = xr.Dataset({k: (("time", "lat", "lon"), v) for k, v in fields.items()}, coords={"time": [1.6e9], "lat": np.arange(6.0), "lon": np.arange(8.0)})
+    ds.to_netcdf(tmp_path / "cloudid_20200913_122640.nc")
+    none, zero = np.zeros((2, 3), dtype=int), np.zeros(2, dtype=int)
+    config = dict(feature_type="tb_pf_radar3d", track_idc=True, pcp_thresh=1.0, dbz_thresh=20.0)
+    map_feature(str(tmp_path / "cloudid_20200913_122640.nc"), 1600000000, np.array([6, 9]), np.array([1, 2]), zero, zero, zero, none, none, "",
+                config, f"{tmp_path}/", "mcstrack_", file_trackclass=np.array([1, 2]) if with_type else None)
+    with xr.open_dataset(tmp_path / "mcstrack_20200913_122640.nc", mask_and_scale=False) as out:
+        np.testing.assert_array_equal(out["cloudtracknumber"], np.select([cloud == 1, cloud == 2], [7, 10], 0))
+        assert ("track_type" in out) == with_type
+        if with_type:
+            np.testing.assert_array_equal(out["track_type"], cloud)

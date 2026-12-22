@@ -9,8 +9,8 @@ config: 4 GB for 50,000 MCS, six such arrays in memory, four written to the file
 merge into or split from an MCS by a pass over all the tracks for every MCS. Here the memory follows the number of entries, and the merging and
 splitting clouds of all the MCS are found in one pass (tests/benchmark_tbpf_rows_scale.py compares the two on a synthetic file of a million tracks).
 
-What is kept as it is in the dense step: a track is an MCS if some period of consecutive times (gaps of at most mcs_tb_gap time
-steps) has a cold cloud shield area (core + cold area) above mcs_tb_area_thresh for at least mcs_tb_duration_thresh hours and the track
+What is kept as it is in the dense step: a track is an MCS if some period of times (at most mcs_tb_gap time steps from one to the
+next; 1: consecutive) has a cold cloud shield area (core + cold area) above mcs_tb_area_thresh for at least mcs_tb_duration_thresh hours and the track
 has a cold core; the clouds that merge into / split from an MCS are the short non-MCS tracks whose merge / split link points to it
 (directly, no chains), stored in at most nmaxlinks slots per time in the order of their track numbers. tests/test_identifymcs_tb_rows.py
 checks that the tables equal what rowstats.dense_to_rows makes of the dense file of identifymcs_tb.
@@ -68,7 +68,7 @@ def identify_tb_mcs_track(core_area, cold_area, time_resolution, area_thresh, du
         duration_thresh: float
             Minimum duration of a period [hours] (mcs_tb_duration_thresh).
         gap: int
-            Largest gap in time steps that still joins two times into one period (mcs_tb_gap).
+            Largest number of time steps from one time to the next in one period (mcs_tb_gap): 1 joins only consecutive times.
         steps: int array [duration] (default: None = 0, 1, 2, ...)
             Time step number of every time of the track (ft_utilities.time_steps): hours without data are gaps.
 
