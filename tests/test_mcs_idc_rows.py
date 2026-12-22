@@ -130,6 +130,12 @@ def test_mcs_number(tmp_path):
     assert (kind == 1).sum() > 1 and set(source.tolist()) == {0, 1, 2}
     assert number.dtype == np.int32 and (number[kind != 1] == 0).all()
     np.testing.assert_array_equal(number[kind == 1], np.arange(1, (kind == 1).sum() + 1))
+    # pf_lifetime: every hour with a PF for the IDC (idc_pf_majoraxis_for_lifetime: 0), PFs of at least 20 km for the MCS
+    axis = np.stack([out.entries[f"pf_majoraxis__{j}"] for j in range(npf)], axis=1)
+    largest = np.nanmax(np.where(np.isnan(axis), -1, axis), axis=1)
+    hours = lambda smallest: np.add.reduceat(largest >= smallest, out.offsets[:-1], dtype=int)
+    np.testing.assert_array_equal(out.tracks["pf_lifetime"], np.where(kind == 1, hours(20), hours(0)))
+    assert (hours(0) > hours(20))[kind == 2].any()
     # Every MCS is staged, no IDC; the stages of an IDC are the fill value
     evaluated, stage = np.asarray(out.tracks["lifecycle_evaluated"]), np.asarray(out.entries["lifecycle_stage"])
     np.testing.assert_array_equal(evaluated, (kind == 1).astype(np.int16))

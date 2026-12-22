@@ -169,6 +169,7 @@ idc_tb_duration_thresh: 1              # [hour]
 idc_core_area_thresh: 0                # [km^2] the largest convective core must be larger (0: one pixel)
 idc_pf_area_thresh: 0                  # [km^2] the largest PF must be larger (0: one pixel)
 idc_pf_durationthresh: 1               # [hour] with a convective core and a PF at the same time
+idc_pf_majoraxis_for_lifetime: 0       # [km] smallest PF that counts for pf_lifetime of an IDC (0: any PF)
 idc_tb_merge_duration: 6               # [hour] tracks shorter than this are folded into the IDC they merge into if they live completely within it, null: no folding
 idc_tb_split_duration: 6               # [hour] tracks shorter than this are folded into the IDC they split from if they live completely within it, null: no folding
 

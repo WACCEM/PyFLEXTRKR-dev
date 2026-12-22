@@ -194,9 +194,9 @@ def define_robust_mcs_pf(config):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", category=RuntimeWarning)
         pf_maxmajoraxis = np.nanmax(pf_majoraxis, axis=2)
-        pf_maxmajoraxis[pf_maxmajoraxis < mcs_pf_majoraxis_for_lifetime] = 0
-        pf_maxmajoraxis[pf_maxmajoraxis > mcs_pf_majoraxis_for_lifetime] = 1
-        pf_lifetime = np.multiply(np.nansum(pf_maxmajoraxis, axis=1), time_res)
+        # Count the times with a PF of at least the size (NaN: no PF)
+        has_pf = np.isfinite(pf_maxmajoraxis) & (pf_maxmajoraxis >= mcs_pf_majoraxis_for_lifetime)
+        pf_lifetime = np.multiply(np.sum(has_pf, axis=1), time_res).astype(np.float32)
 
 
     ########################################################

@@ -150,6 +150,7 @@ input_sources:
 | `idc_tb_area_thresh`, `idc_tb_duration_thresh` | 0, 1 | CCS area must be larger [km²], for at least this long [h] |
 | `idc_core_area_thresh`, `idc_pf_area_thresh` | 0, 0 | Area of the largest convective feature and PF must be larger [km²]; 0 means one pixel on any grid |
 | `idc_pf_durationthresh` | 1 | Hours with a convective feature and a PF at the same time |
+| `mcs_pf_majoraxis_for_lifetime`, `idc_pf_majoraxis_for_lifetime` | 20, 0 | Smallest PF [km] of the hours counted in `pf_lifetime`, for MCS and IDC. 0: a PF of any size |
 | `idc_tb_merge_duration`, `idc_tb_split_duration` | 6, 6 | The same for tracks that merge into / split from an IDC; null: no folding |
 
 ### SL3D

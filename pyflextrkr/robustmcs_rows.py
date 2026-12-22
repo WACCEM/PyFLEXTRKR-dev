@@ -18,8 +18,8 @@ from Tb that failed the radar MCS test) and mcs_number (1, 2, 3, ... for the MCS
 
 The tests of the two dense steps are applied to the flat arrays of every track (one position for every valid (track, time) entry of
 every track), expression by expression as in the dense modules, so the result is that of the dense step including its behaviour for
-NaN values and for a 0 / 0 heavy rain ratio (not an MCS), and a PF major axis exactly equal to mcs_pf_majoraxis_for_lifetime is counted
-as that value in pf_lifetime (neither 0 nor 1). tests/test_robustmcs_rows.py checks that the tables equal what rowstats.dense_to_rows
+NaN values and for a 0 / 0 heavy rain ratio (not an MCS). pf_lifetime counts the times with a PF major axis of at least
+mcs_pf_majoraxis_for_lifetime (idc_pf_majoraxis_for_lifetime for IDC). tests/test_robustmcs_rows.py checks that the tables equal what rowstats.dense_to_rows
 makes of the dense file of the dense step. The robust tracks are selected from all the tracks and renumbered.
 
 Author: Zhe Feng | zhe.feng@pnnl.gov
@@ -314,7 +314,8 @@ def robustmcs_params(config):
     Args:
         config: dictionary
             Config (robustmcs_definition: 'feng21', 'mcsmip' or 'radar', and the keys of that definition). With track_idc: True
-            also idc_core_area_thresh, idc_pf_area_thresh (defaults: 0 km^2) and idc_pf_durationthresh (default: one time step).
+            also idc_core_area_thresh, idc_pf_area_thresh (defaults: 0 km^2), idc_pf_durationthresh (default: one time step) and
+            idc_pf_majoraxis_for_lifetime (default: 0 km = a PF of any size counts for the pf_lifetime of an IDC).
 
     Returns:
         definition, params: string, dictionary
@@ -343,7 +344,8 @@ def robustmcs_params(config):
     params = {k: config[k] for k in keys}
     if config.get("track_idc", False):
         params.update(idc_core_area_thresh=config.get("idc_core_area_thresh", 0), idc_pf_area_thresh=config.get("idc_pf_area_thresh", 0),
-                      idc_pf_durationthresh=config.get("idc_pf_durationthresh", config.get("datatimeresolution", 0)))
+                      idc_pf_durationthresh=config.get("idc_pf_durationthresh", config.get("datatimeresolution", 0)),
+                      idc_pf_majoraxis_for_lifetime=config.get("idc_pf_majoraxis_for_lifetime", 0))
     return definition, params
 
 
@@ -451,16 +453,19 @@ def define_robust_mcs_pf_rows(config):
     sub = subset_tracks(tables, trackid_mcs)
     # Positions of the entries of the robust tracks in the flat columns, and where each robust track starts in them
     index, sub_offsets = gather_index(offsets, trackid_mcs)
-    # Lifetime when a significant PF is present: the largest PF major axis counts 1 above mcs_pf_majoraxis_for_lifetime and 0 below it
-    # (a value exactly equal to it stays as it is)
+    # Lifetime when a significant PF is present: the times when the largest PF major axis is at least mcs_pf_majoraxis_for_lifetime
+    # (for IDC idc_pf_majoraxis_for_lifetime); NaN is a time without a PF
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", category=RuntimeWarning)
         pf_maxmajoraxis = np.nanmax(pf_columns("pf_majoraxis")[index], axis=1) if nmcs else np.zeros(0, dtype=np.float32)
-    pf_maxmajoraxis[pf_maxmajoraxis < params["mcs_pf_majoraxis_for_lifetime"]] = 0
-    pf_maxmajoraxis[pf_maxmajoraxis > params["mcs_pf_majoraxis_for_lifetime"]] = 1
+    lifetime_thresh = np.full(nmcs, params["mcs_pf_majoraxis_for_lifetime"], dtype=float)
+    if track_idc:
+        lifetime_thresh[track_type[trackid_mcs] == TRACK_TYPE_IDC] = params["idc_pf_majoraxis_for_lifetime"]
+    with np.errstate(invalid="ignore"):
+        has_pf = np.isfinite(pf_maxmajoraxis) & (pf_maxmajoraxis >= np.repeat(lifetime_thresh, np.diff(sub_offsets)))
     pf_lifetime = np.zeros(0, dtype=np.float32)
     if nmcs:
-        pf_lifetime = np.multiply(np.add.reduceat(np.nan_to_num(pf_maxmajoraxis, nan=0.0), sub_offsets[:-1]), time_res)
+        pf_lifetime = np.multiply(np.add.reduceat(has_pf.astype(np.int64), sub_offsets[:-1]), time_res).astype(np.float32)
     pf_mcsstatus = np.where(status_flat[index], 1, fillval).astype(np.int64)
 
     #########################################################################
@@ -469,7 +474,8 @@ def define_robust_mcs_pf_rows(config):
     builder = TableBuilder.from_tables(sub)
     # (the dense step gives pf_lifetime no _FillValue, and the netCDF writer adds NaN to a float variable that has none: the file has it)
     builder.add_track_var("pf_lifetime", pf_lifetime, {
-        "long_name": "MCS lifetime when a significant PF is present", "units": "hour", "_FillValue": np.nan})
+        "long_name": "Lifetime when a significant PF is present" if track_idc else "MCS lifetime when a significant PF is present",
+        "units": "hour", "_FillValue": np.nan})
     builder.add_entry_var("pf_mcsstatus", pf_mcsstatus, {
         "long_name": "Flag indicating the status of MCS based on PF. 1 = Yes, 0 = No", "units": "unitless", "_FillValue": fillval},
         fill=fillval)
@@ -488,7 +494,8 @@ def define_robust_mcs_pf_rows(config):
         builder.add_entry_var("idc_status", np.where((idc_status & np.repeat(is_idc, duration))[index], 1, fillval).astype(np.int64), {
             "long_name": "Times with a convective core and a PF of an IDC track. 1 = Yes", "units": "unitless", "_FillValue": fillval},
             fill=fillval)
-        builder.global_attrs.update({k: params[k] for k in ("idc_core_area_thresh", "idc_pf_area_thresh", "idc_pf_durationthresh")})
+        builder.global_attrs.update({k: params[k] for k in ("idc_core_area_thresh", "idc_pf_area_thresh", "idc_pf_durationthresh",
+                                                            "idc_pf_majoraxis_for_lifetime")})
     if definition == "radar":
         builder.global_attrs["robustmcs_definition"] = "radar: PF major axis and convective 45-dBZ echo"
         # Lifecycle stages of the MCS (with track_idc not of the IDC)
