@@ -75,6 +75,10 @@ z_coordname: 'height'
 feature_type: 'tb_pf_radar3d'
 
 # SL3D classification parameters
+# Since December 2026 the background of the peakedness test is a median that leaves out missing data, in a box that follows the local
+# grid spacing. The classes, and so the PFs and the MCS, differ from earlier runs. To get the earlier classification:
+#sl3d_window: 'uniform'
+#sl3d_background_method: 'scipy'      # (its result is not defined where the box has missing data)
 # Background box size to calculate peakedness [km]
 background_Box:  12.
 # Reflectivity threshold to fill low-level coverage gap [dBZ]

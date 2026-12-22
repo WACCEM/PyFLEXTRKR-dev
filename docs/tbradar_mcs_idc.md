@@ -38,6 +38,8 @@ Example: a track splits from a 6-hour IDC after 3 hours and lives 5 hours. The I
 
 > **To be revisited:** tracks that split from a main track and outlive it, and tracks that start before the main track that they merge into. Possible ways: fold the hours in common, as IDL does, or join the tracks of one system. The second is proposed for the radar MCS tracking (conus_tracking, `docs/mcs_identification_chains.md`).
 
+**Folding comes before the radar test**, so it uses the types from the Tb. A track that is an MCS in Tb but fails the radar test (`idc_source` 2, or no output if it has no convection and rain) was treated as an MCS: it has its folded tracks (with `mcs_tb_merge_duration` and `mcs_tb_split_duration`) and is never folded into another track. In the 2021 MRMS data (before the changes of December 2026) the 607 tracks with `idc_source` 2 have 53,873 folded clouds, the 441 MCS 42,321. If the IDC durations differ from those of the MCS, or are null, `idc_source` 2 and 1 are not folded with the same rule.
+
 Tb+PF runs, which keep only the MCS, use an older rule: every short track with a direct link to an MCS is folded, and its hours outside the life of the MCS are not used.
 
 ### Criteria
@@ -54,7 +56,7 @@ Tb+PF runs, which keep only the MCS, use an older rule: every short track with a
 | CCS duration | **more than** 6 continuous hours | - | **at least** 6 hours |
 | PF major axis | > 100 km | > 100 km | at least 100 km |
 | Convective echo | At least 16 km² with 45 dBZ in the column and rain > 1 mm/h | 45 dBZ at any level | Convective area with 45 dBZ in the PF |
-| PF duration | More than 5 consecutive hours | At least 6 hours | More than 5 hours |
+| PF duration | More than 5 consecutive hours | At least 6 hours | At least 6 consecutive hours |
 | Merging and splitting tracks folded in | At most 5 h long | - | Shorter than 6 h and completely within the MCS |
 | **IDC** | | | |
 | CCS | At least 64 km² | - | At least 64 km² |
@@ -65,6 +67,8 @@ Tb+PF runs, which keep only the MCS, use an older rule: every short track with a
 | Peakedness | Reflectivity minus the median within 12 km exceeds max(4, 10 - Z²/337.5) dB in at least 30 % of the echo below 9 km | | the same |
 
 "More than 5 hours" and "at least 6 hours" are the same for hourly data. The CCS durations are not: "more than 6" needs 7 hourly times.
+
+**The two conditions of an IDC are tested separately**, as in the IDL code: the hour has a convective feature under the CCS and a PF under the same CCS, but they need not overlap. A PF with only stratiform rain and a convective pixel with weak rain (up to 1 mm/h) elsewhere under the CCS pass. In the 2021 MRMS data 4.4 % of the IDC have no convective pixel in any of their 10 largest PFs at any hour (2.4 % in GridRad v3.1, 2010). To leave them out, keep the IDC with `pf_ccarea` > 0 at some hour.
 
 Hours without data count as a gap: 5 hours, a missing hour and 1 more hour are not 6 consecutive hours. Runs before December 2026 counted them as consecutive, and also counted 5 + 1 separate hours as "more than 5".
 
@@ -532,3 +536,19 @@ Most of the time is reading and adding up the pixel-level files. July 2021, one 
 `monthly_files_per_task` sets the size of a task. The number of tracks and the lifetime percentiles cost less than 1 second.
 
 **A run that stopped for hours in `monthly_stats`.** The first run of 2021 finished January and then did nothing until the node time was used up. The cause was `np.set_printoptions(threshold=np.inf)` in several steps. With it, every text made from an array has all the values. Dask writes a whole data buffer into an error message that it catches itself, which then takes hours. The setting is removed from all the active modules, and a test keeps it out (`tests/test_no_print_options.py`). Without it, `trackstats` to `monthly_stats` ran through for the whole year in one job.
+
+## Changes for existing workflows (December 2026)
+
+These changes are in modules that other workflows share. The same config gives different results than before.
+
+| Workflow | Change |
+|---|---|
+| Tb + radar (`tb_pf_radar3d`), GridRad and WRF configs | SL3D: the background of the peakedness test leaves out missing data and follows the local grid spacing. `sl3d_window: uniform` and `sl3d_background_method: scipy` give the earlier classes for data without missing values. The value `fillval` in the reflectivity is missing data, unless it is listed in `reflectivity_noecho_values` |
+| Tb + radar | The PF step counts observed clear air as 0 dBZ (only with `reflectivity_noecho_values`). A time without any melting level uses a climatology instead of -2 km |
+| Tb + radar | The MCS test is "at least `mcs_pf_durationthresh` hours" (it was "more than"): the example configs have 6 instead of 5. **An own config with 5 must be changed to 6** |
+| All Tb workflows | Missing Tb is filled with the median of the valid pixels ([how it works](tbpf_mcs_workflow.md#missing-tb-pixels)) instead of `medfilt2d`. This matters for the native 0.04 degree MergedIR data, which have scattered missing pixels. The global 0.1 degree data have few, because the averaging fills most of them |
+| All Tb and radar workflows | Hours without data are gaps in the duration tests of the MCS |
+| All Tb workflows | `pf_lon_maxrainrate` and `pf_lat_maxrainrate` are those of each PF (they were those of the cloud), and centroids in the first row or column are stored |
+| `radar_feature` (`run_mcs_radar3d.py`) | Folding of merging and splitting tracks: the order of a chain, and the second choice ([rule](#merging-and-splitting-tracks)) |
+| `radar_feature` | A stretch without data that is longer than `mcs_lifecycle_gap_hour` ends a mature stage |
+| All `label_grow` workflows | In a frame where no core is left after the smoothing, the pixels beyond the core threshold belong to the clouds (they were holes) |
