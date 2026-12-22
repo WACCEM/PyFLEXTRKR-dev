@@ -35,8 +35,8 @@ def define_robust_mcs_radar(config):
     mcs_pf_durationthresh = config["mcs_pf_durationthresh"]
     mcs_pf_majoraxis_for_lifetime = config["mcs_pf_majoraxis_for_lifetime"]
     mcs_pf_gap = config["mcs_pf_gap"]
-    max_pf_majoraxis_thresh = config["max_pf_majoraxis_thresh"]
-    mcs_lifecycle_thresh = config["mcs_lifecycle_thresh"]
+    # Lifetime [hours] of the MCS that are staged (default: 0, all of them, as in the step for row tables)
+    mcs_lifecycle_thresh = config.get("mcs_lifecycle_thresh", 0)
     tracks_dimname = config["tracks_dimname"]
     times_dimname = config["times_dimname"]
     pf_dimname = config["pf_dimname"]
@@ -99,7 +99,6 @@ def define_robust_mcs_radar(config):
         # PF major axis length > thresh and contains convective echo >= 45 dbZ
         ipfmcs = np.where(
                 (ipf_majoraxis >= mcs_pf_majoraxis_thresh)
-                # & (ipf_majoraxis <= max_pf_majoraxis_thresh)
                 & (ipf_cc45area > 0)
             )[0]
         nipfmcs = len(ipfmcs)
@@ -204,12 +203,11 @@ def define_robust_mcs_radar(config):
     ilongmcs = np.array(np.where(lifetime >= mcs_lifecycle_thresh))[0, :]
     nlongmcs = len(ilongmcs)
 
+    # Initialize arrays (fill values for the MCS that are not staged)
+    cycle_complete = np.full(nmcs, fillval, dtype=int)
+    cycle_stage = np.full((nmcs, ntimes), fillval, dtype=int)
+    cycle_index = np.full((nmcs, 5), fillval, dtype=int)
     if nlongmcs > 0:
-        # Initialize arrays
-        cycle_complete = np.full(nmcs, fillval, dtype=int)
-        cycle_stage = np.full((nmcs, ntimes), fillval, dtype=int)
-        cycle_index = np.full((nmcs, 5), fillval, dtype=int)
-
         # TODO: port MCS lifecycle stage definition codes
         # import matplotlib.pyplot as plt
         # import pdb;

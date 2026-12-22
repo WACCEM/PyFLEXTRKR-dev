@@ -479,3 +479,67 @@ def test_idfeature_driver_writes_the_manifest_for_tbpf_so_that_a_skipped_frame_d
     assert len(calls) == len(names)
     ok, message = so.check_step_outputs("idfeature", config, strict=True)
     assert ok and "(1 frames skipped by miss_thresh)" in message
+
+
+def test_a_step_that_lost_much_of_its_work_does_not_pass(run, caplog):
+    """After the step: a small gap is a warning, fewer than half of the outputs an error."""
+    info, config, _ = run
+    os.remove(f"{config['tracking_outpath']}{info['names'][5]}")
+    assert so.check_step_outputs("idfeature", config, strict=False)[0] and "only 11 of 12 (91.7 %)" in caplog.text
+    for name in [info["names"][i] for i in range(6, 12)]:
+        os.remove(f"{config['tracking_outpath']}{name}")
+    ok, message = so.check_step_outputs("idfeature", config, strict=False)
+    assert not ok and "5 cloudid files for 12 input files" in message
+    # The same for the entries of the tracks that matchpf found in the cloudid files
+    config = _tbpf(config, stats_format="rows")
+    os.makedirs(config["stats_outpath"], exist_ok=True)
+    _write_rows_tables(so.stats_output(config, "mcs_tracks_pf_"), {"track_duration": [2, 2, 2]},
+                       {"total_rain": [1.0, 0] + [np.nan] * 4, "pf_npf": np.zeros(6)}, entries3d={"pf_area": np.ones((6, 2))})
+    ok, message = so.check_step_outputs("matchpf", config)
+    assert not ok and message == "2 of 6 entries (33.3 %) have PF statistics"
+
+
+def test_robustmcs_counts_the_mcs_and_the_idc(run, caplog):
+    """With track_idc the tables have both types; a period with IDC only passes with a warning."""
+    info, config, _ = run
+    config = _tbpf(config, stats_format="rows", track_idc=True)
+    os.makedirs(config["stats_outpath"], exist_ok=True)
+    folder = so.stats_output(config, "mcs_tracks_robust_")
+    tracks = {"track_duration": [2, 2, 2], "pf_lifetime": [1, 2, 3], "idc_source": [0, 1, 1], "mcs_number": [1, 0, 0]}
+    _write_rows_tables(folder, dict(tracks, track_type=[1, 2, 2]), {"pf_mcsstatus": np.ones(6)})
+    assert so.check_step_outputs("robustmcs", config) == (True, "1 robust MCS and 2 IDC tracks") and not caplog.text
+    _write_rows_tables(folder, dict(tracks, track_type=[2, 2, 2]), {"pf_mcsstatus": np.ones(6)})
+    assert so.check_step_outputs("robustmcs", config) == (True, "0 robust MCS and 3 IDC tracks") and "no robust MCS" in caplog.text
+
+
+def test_monthly_stats_checks_the_files_the_level_and_the_age(run, monkeypatch):
+    """Empty, unreadable, incomplete and outdated monthly maps are not skipped."""
+    from pyflextrkr import monthly_stats_driver
+    info, config, tmp_path = run
+    config = _tbpf(config, stats_format="rows", track_idc=True)
+    os.makedirs(config["stats_outpath"], exist_ok=True)
+    final = so.stats_output(config, config["mcsfinal_filebase"])
+    _write_rows_tables(final, {"track_duration": [2, 2, 2]}, {"movement_speed": np.ones(6)})
+    files = [str(tmp_path / f"map{i}.nc") for i in (1, 2)]
+    monkeypatch.setattr(monthly_stats_driver, "expected_outputs", lambda cfg: files)
+    check = lambda strict=True, **keys: so.check_step_outputs("monthly_stats", dict(config, **keys), strict=strict)
+    basic = [f"{name}_{v}" for name in ("mcs", "idc") for v in ("precipitation", "number_pf")]
+    full = basic + ["mcs_lifetime_mean", "idc_lifetime_mean"]
+    write = lambda path, names: _write_nc(path, {"x": 1}, {v: (("x",), [1.0]) for v in names})
+    # One file is missing, then empty, then not a netCDF file
+    write(files[0], full)
+    assert check() == (False, "1 of 2 monthly files are missing or empty")
+    open(files[1], "w").close()
+    assert check() == (False, "1 of 2 monthly files are missing or empty")
+    with open(files[1], "w") as f:
+        f.write("no netCDF")
+    assert not check()[0] and "cannot be read" in check()[1]
+    # Maps of level basic are not enough for level all; the other way round they are
+    write(files[1], basic)
+    assert "['mcs_lifetime_mean', 'idc_lifetime_mean'] are missing" in check()[1]
+    assert check(monthly_stats_level="basic")[0]
+    write(files[1], full)
+    assert check() == (True, "2 monthly files")
+    # Older than the statistics: made again, but no error right after the step
+    os.utime(files[0], (1, 1))
+    assert check() == (False, "1 of 2 monthly files are older than the row tables") and check(strict=False)[0]

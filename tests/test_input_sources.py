@@ -4,7 +4,8 @@ import pandas as pd
 import pytest
 import xarray as xr
 
-from pyflextrkr.input_sources import add_input_sources, check_input_variables, fill_missing_variables, select_pass_variables
+from pyflextrkr.input_sources import (add_input_sources, check_input_variables, fill_missing_variables, select_pass_variables,
+                                      warn_unchecked_sources)
 
 LAT, LON = np.arange(30, 32, 0.5), np.arange(-100, -97, 0.5)
 T0 = pd.Timestamp("2021-07-01 00:00")
@@ -93,3 +94,38 @@ def test_pass_variables(setup):
         select_pass_variables(main, dict(config, pass_varname=["x"]))
     with pytest.raises(ValueError, match="2D field"):
         select_pass_variables(main.expand_dims(z=2), config)
+
+
+def test_grid_and_time_of_2d_coordinates_and_base_time(setup, tmp_path):
+    """Radar files with 2D latitude / longitude and base_time are compared with the main file; files without any give one warning."""
+    main, config = setup
+    lon2d, lat2d = np.meshgrid(LON, LAT)
+    seconds = int(T0.timestamp())
+
+    def radar(lat=lat2d, lon=lon2d, time=seconds):
+        """Write a radar file like those of GridRad and MRMS, and add it to the main Dataset."""
+        xr.Dataset({"Z": (("time", "lat", "lon"), field(20)[None]), "latitude": (("lat", "lon"), lat.astype(np.float32)),
+                    "longitude": (("lat", "lon"), lon.astype(np.float32)), "base_time": (("time",), [time], {"units": "seconds"})}
+                   ).to_netcdf(tmp_path / "radar_2021070100.nc")
+        return add_input_sources(main.copy(), dict(config, input_sources={"radar": source}, input_convert=None))
+
+    source = dict(path=str(tmp_path), filename_format="radar_%Y%m%d%H.nc", variables=["Z"])
+    ds = radar()
+    np.testing.assert_array_equal(ds["Z"][0], field(20))
+    assert "latitude" not in ds.variables and "base_time" not in ds.variables
+    # Upside down, shifted by half a pixel, and of another hour (the names and the sizes of the files are the same)
+    with pytest.raises(ValueError, match="latitude .latitude. is not that of the main file"):
+        radar(lat=lat2d[::-1])
+    with pytest.raises(ValueError, match="longitude .longitude. is not that of the main file"):
+        radar(lon=lon2d + 0.25)
+    with pytest.raises(ValueError, match="base_time is 2021-07-01 01:00"):
+        radar(time=seconds + 3600)
+    radar(time=seconds + 120)                          # within input_time_tolerance
+
+
+def test_one_warning_for_sources_without_coordinates(setup, caplog):
+    """The rain file has only its variable; the melting level file has all the coordinates."""
+    _, config = setup
+    assert warn_unchecked_sources(config, T0) == {"stageiv": ["latitude", "longitude", "time"]}
+    assert "stageiv: the files have no latitude, longitude, time" in caplog.text and "era5" not in caplog.text
+    assert warn_unchecked_sources(dict(config, input_sources=None), T0) == {}

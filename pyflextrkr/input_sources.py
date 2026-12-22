@@ -44,6 +44,24 @@ def source_filename(source, timestamp):
     return os.path.join(source["path"], subdir, timestamp.strftime(source["filename_format"]))
 
 
+def template_file(source, timestamp):
+    """
+    Any file of a source in the folder of a time (the constant start of the file name is the same).
+
+    Args:
+        source: dictionary
+            One entry of input_sources.
+        timestamp: pandas.Timestamp
+            Time of the main file.
+
+    Returns:
+        filename: string or None
+            None if the folder has no file of the source.
+    """
+    prefix = source["filename_format"].split("%")[0]
+    return next(glob.iglob(os.path.join(os.path.dirname(source_filename(source, timestamp)), f"{prefix}*")), None)
+
+
 def missing_source_dataset(source, timestamp):
     """
     Dataset of missing data for a source without a file at this time: the variables of another file of the source, all NaN.
@@ -61,11 +79,10 @@ def missing_source_dataset(source, timestamp):
     Raises:
         FileNotFoundError: the source has no file at all in the folder of this time (a wrong path, not a gap).
     """
-    folder = os.path.dirname(source_filename(source, timestamp))
-    # Any file with the same constant start of the name is a template for the dimensions
-    prefix = source["filename_format"].split("%")[0]
-    template = next(glob.iglob(os.path.join(folder, f"{prefix}*")), None)
+    # Any file of the source is a template for the dimensions
+    template = template_file(source, timestamp)
     if template is None:
+        prefix, folder = source["filename_format"].split("%")[0], os.path.dirname(source_filename(source, timestamp))
         raise FileNotFoundError(f"No files {prefix}* in {folder} (check path, subdir_format and filename_format of input_sources)")
     with xr.open_dataset(template, decode_timedelta=False) as ds:
         ds = ds[list(source["variables"])].load()
@@ -105,6 +122,102 @@ def single_time(ds, timestamp, time_dimname, tolerance_min):
     if diff_min[itime] > tolerance_min:
         raise ValueError(f"No time within {tolerance_min} min of {timestamp} (closest: {diff_min[itime]:.1f} min)")
     return ds.isel({time_dimname: itime}, drop=True)
+
+
+def source_coordinates(ds, config):
+    """
+    The latitude, longitude and time variables of a file, by the names of the config and the common ones.
+
+    Args:
+        ds: Xarray Dataset
+            Opened file.
+        config: dictionary
+            Config (y_coordname, x_coordname, y_dimname, x_dimname, time_dimname).
+
+    Returns:
+        names: dictionary
+            {'latitude', 'longitude', 'time': name of the variable, or None if the file has none}.
+    """
+    candidates = {"latitude": (config.get("y_coordname"), config.get("y_dimname", "lat"), "latitude", "lat"),
+                  "longitude": (config.get("x_coordname"), config.get("x_dimname", "lon"), "longitude", "lon"),
+                  "time": (config.get("time_dimname", "time"), "base_time")}
+    return {what: next((n for n in names if n is not None and n in ds.variables), None) for what, names in candidates.items()}
+
+
+def check_source_coordinates(name, ds_source, ds, timestamp, config):
+    """
+    Stop if the latitude, the longitude (1D or 2D) or the time in the file of a source is not that of the main file. A coordinate that
+    the file does not have cannot be checked (warn_unchecked_sources says so once).
+
+    Args:
+        name: string
+            Name of the source, for the message.
+        ds_source: Xarray Dataset
+            Opened file of the source, with all its variables.
+        ds: Xarray Dataset
+            Main Dataset.
+        timestamp: pandas.Timestamp
+            Time of the main file.
+        config: dictionary
+            Config (names, see source_coordinates; input_time_tolerance, default 5 minutes).
+
+    Raises:
+        ValueError: another grid or another time.
+    """
+    y_dimname, x_dimname = config.get("y_dimname", "lat"), config.get("x_dimname", "lon")
+    names, main = source_coordinates(ds_source, config), source_coordinates(ds, config)
+
+    def grid(dataset, var, dim):
+        """The coordinate on the 2D grid [y, x], from a 1D or 2D variable with or without a time dimension."""
+        values = dataset[var]
+        values = values.isel({d: 0 for d in values.dims if d not in (y_dimname, x_dimname)}).values.astype(float)
+        if values.ndim == 1:
+            values = values[:, None] if dim == y_dimname else values[None, :]
+        return np.broadcast_to(values, (dataset.sizes[y_dimname], dataset.sizes[x_dimname]))
+
+    # Loop over the two coordinates of the grid (sizes that differ are an error of the caller)
+    same_size = all(ds_source.sizes.get(d) == ds.sizes[d] for d in (y_dimname, x_dimname))
+    for what, dim in (("latitude", y_dimname), ("longitude", x_dimname)):
+        if same_size and names[what] is not None and main[what] is not None:
+            difference = np.abs(grid(ds_source, names[what], dim) - grid(ds, main[what], dim))
+            if not np.nanmax(difference) <= 1e-3:
+                raise ValueError(f"{name}: the {what} ({names[what]}) is not that of the main file")
+    # The time in the epoch variable base_time (single_time checks a time coordinate): seconds since 1970, or decoded by its units
+    if names["time"] == "base_time" and ds_source["base_time"].size == 1:
+        value = ds_source["base_time"].values.ravel()[0]
+        time = pd.Timestamp(value) if np.issubdtype(np.asarray(value).dtype, np.datetime64) else pd.Timestamp(float(value), unit="s")
+        if abs((time - timestamp).total_seconds()) > 60 * config.get("input_time_tolerance", 5):
+            raise ValueError(f"{name}: base_time is {time}, the time of the main file is {timestamp}")
+
+
+def warn_unchecked_sources(config, timestamp):
+    """
+    One warning at the start of the run for every source whose files have no latitude, longitude or time: only their size and the name
+    of the file say that they are on the grid and at the time of the main file.
+
+    Args:
+        config: dictionary
+            Config (input_sources).
+        timestamp: pandas.Timestamp
+            Time whose folder is searched for a file of the source.
+
+    Returns:
+        unchecked: dictionary
+            {name of the source: list of the coordinates that its files do not have}.
+    """
+    unchecked = {}
+    # Loop over the sources: the coordinates of one file (a source without any file there is reported when its files are read)
+    for name, source in (config.get("input_sources", None) or {}).items():
+        template = template_file(source, timestamp)
+        if template is None:
+            continue
+        with xr.open_dataset(template, decode_timedelta=False) as ds:
+            absent = [what for what, var in source_coordinates(ds, config).items() if var is None]
+        if absent:
+            unchecked[name] = absent
+            logging.getLogger(__name__).warning(
+                f"input_sources {name}: the files have no {', '.join(absent)}, so only the size of the grid and the file name are checked")
+    return unchecked
 
 
 def add_input_sources(ds, config):
@@ -154,6 +267,7 @@ def add_input_sources(ds, config):
             filename = source_filename(source, timestamp_name)
             if os.path.isfile(filename):
                 with xr.open_dataset(filename, decode_timedelta=False) as ds_source:
+                    check_source_coordinates(name, ds_source, ds, timestamp, config)
                     ds_source = single_time(ds_source[list(source["variables"])], timestamp, time_dimname, tolerance).load()
             else:
                 logger.warning(f"{name}: no file {filename}, its variables are missing at this time")
