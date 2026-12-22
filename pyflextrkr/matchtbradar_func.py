@@ -271,20 +271,21 @@ def matchtbpf_singlefile(
                     # Check cloud boundary span: if > X fraction of domain and PBC is set,
                     # roll the data so the cloud does not span the domain boundary
                     roll_flag = False
-                    if (((maxx - minx) >= xdim * max_feature_frac_x) or \
-                        ((maxy - miny) >= ydim * max_feature_frac_y)) and \
-                        (pbc_direction != 'none'):
+                    # (only in a direction that is periodic)
+                    periodic_x, periodic_y = pbc_direction in ('x', 'both'), pbc_direction in ('y', 'both')
+                    if (periodic_x and (maxx - minx) >= xdim * max_feature_frac_x) or \
+                       (periodic_y and (maxy - miny) >= ydim * max_feature_frac_y):
                         # Compute roll shifts from the largest gap in sorted pixel indices.
                         # A gap > 50% of domain length indicates a boundary crossing.
                         sorted_x = np.sort(np.unique(icloudlocationx))
                         gap_x    = np.diff(sorted_x)
-                        if len(gap_x) > 0 and gap_x[np.argmax(gap_x)] > xdim * 0.5:
+                        if periodic_x and len(gap_x) > 0 and gap_x[np.argmax(gap_x)] > xdim * 0.5:
                             shift_x_right = xdim - int(sorted_x[np.argmax(gap_x) + 1])
                         else:
                             shift_x_right = 0
                         sorted_y = np.sort(np.unique(icloudlocationy))
                         gap_y    = np.diff(sorted_y)
-                        if len(gap_y) > 0 and gap_y[np.argmax(gap_y)] > ydim * 0.5:
+                        if periodic_y and len(gap_y) > 0 and gap_y[np.argmax(gap_y)] > ydim * 0.5:
                             shift_y_top = ydim - int(sorted_y[np.argmax(gap_y) + 1])
                         else:
                             shift_y_top = 0
@@ -1247,11 +1248,11 @@ def calc_cc_stats(
                 yweightedcentroid = ywc_local + miny
                 xweightedcentroid = xwc_local + minx
 
-            # Apply the indices to get centroid lat/lon
-            if (0 < ycentroid < ny) & (0 < xcentroid < nx):
+            # Apply the indices to get centroid lat/lon (missing if regionprops found no centroid)
+            if _c_valid and (0 <= ycentroid < ny) and (0 <= xcentroid < nx):
                 cclon_centroid[icc - 1] = lon[ycentroid, xcentroid]
                 cclat_centroid[icc - 1] = lat[ycentroid, xcentroid]
-            if (0 < yweightedcentroid < ny) & (0 < xweightedcentroid < nx):
+            if _cw_valid and (0 <= yweightedcentroid < ny) and (0 <= xweightedcentroid < nx):
                 cclon_weightedcentroid[icc - 1] = lon[yweightedcentroid, xweightedcentroid]
                 cclat_weightedcentroid[icc - 1] = lat[yweightedcentroid, xweightedcentroid]
 
@@ -1448,10 +1449,11 @@ def calc_pf_stats(
         )
         iipfnpix_heavy = len(iipfy_heavy)
 
-        # Find indices of the PF with max rain rate
-        iipfy_max, iipfx_max = np.unravel_index(
-            np.nanargmax(sub_rainrate_map), sub_rainrate_map.shape
-        )
+        # Find indices of the max rain rate among the pixels of this PF (not of the whole cloud)
+        pf_rain = sub_rainrate_map[iipfy, iipfx]
+        has_rain = np.isfinite(pf_rain).any()
+        imax = np.nanargmax(pf_rain) if has_rain else 0
+        iipfy_max, iipfx_max = iipfy[imax], iipfx[imax]
 
         # Find convective indices
         iipfy_cc, iipfx_cc = np.where(
@@ -1632,17 +1634,18 @@ def calc_pf_stats(
                 iipfy_max_orig = iipfy_max + miny
                 iipfx_max_orig = iipfx_max + minx
 
-            # Apply the indices to get centroid lat/lon
-            if (0 < ycentroid < ny) & (0 < xcentroid < nx):
+            # Apply the indices to get centroid lat/lon (missing if regionprops found no centroid)
+            if _c_valid and (0 <= ycentroid < ny) and (0 <= xcentroid < nx):
                 pflon_centroid[ipf-1] = lon[ycentroid, xcentroid]
                 pflat_centroid[ipf-1] = lat[ycentroid, xcentroid]
-            if (0 < yweightedcentroid < ny) & (0 < xweightedcentroid < nx):
+            if _cw_valid and (0 <= yweightedcentroid < ny) and (0 <= xweightedcentroid < nx):
                 pflon_weightedcentroid[ipf-1] = lon[yweightedcentroid, xweightedcentroid]
                 pflat_weightedcentroid[ipf-1] = lat[yweightedcentroid, xweightedcentroid]
 
             # Max rain rate location
-            pflon_maxrainrate[ipf - 1] = lon[iipfy_max_orig, iipfx_max_orig]
-            pflat_maxrainrate[ipf - 1] = lat[iipfy_max_orig, iipfx_max_orig]
+            if has_rain:
+                pflon_maxrainrate[ipf - 1] = lon[iipfy_max_orig, iipfx_max_orig]
+                pflat_maxrainrate[ipf - 1] = lat[iipfy_max_orig, iipfx_max_orig]
 
             # When roll_flag is active (PBC domain), unwrap centroid/max-rainrate lon/lat
             # relative to pflon/pflat. Use domain width as correction size (not hardcoded
