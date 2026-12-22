@@ -157,7 +157,7 @@ mcs_tb_gap: 1
 # MCS: radar precipitation feature
 robustmcs_definition: 'radar'
 mcs_pf_majoraxis_thresh: 100           # [km]
-mcs_pf_durationthresh: 5               # [hour] the PF (with convective 45-dBZ echo) must last longer
+mcs_pf_durationthresh: 6               # [hour] the PF (with convective 45-dBZ echo) must last at least this long
 mcs_pf_majoraxis_for_lifetime: 20      # [km]
 mcs_pf_gap: 1
 # Isolated deep convection (IDC): the tracks that are not an MCS

@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 import xarray as xr
 
+from pyflextrkr.ft_utilities import time_steps
 from pyflextrkr.identifymcs_tb_rows import fold_tb_fragments, idc_candidates, tb_fragment_links
 from pyflextrkr.monthly_stats_driver import accumulate_files, add_results, stats_level, swath_maps
 from pyflextrkr.robustmcs_rows import define_robust_mcs_pf_rows, idc_periods, lifecycle_params, radar_lifecycle, radar_mcs_periods
@@ -58,16 +59,39 @@ def test_only_tracks_within_the_main_track_are_folded():
 
 
 def test_radar_mcs_periods():
-    """Longer than 5 h in total, periods split at gaps of more than one time step."""
-    params = dict(mcs_pf_majoraxis_thresh=100, mcs_pf_durationthresh=5, mcs_pf_gap=1)
+    """A period of at least 6 h, periods split at gaps of more than one time step."""
+    params = dict(mcs_pf_majoraxis_thresh=100, mcs_pf_durationthresh=6, mcs_pf_gap=1)
     axis = np.array([50, 120, 120, 120, 120, 120, 120, 30], dtype=float)
     echo = np.ones(8)
     np.testing.assert_array_equal(radar_mcs_periods(axis, echo, 1.0, params), axis > 100)
-    # Five hours are not longer than five hours; without 45-dBZ echo there is no MCS
+    # Five hours are too short; without 45-dBZ echo there is no MCS
     assert not radar_mcs_periods(axis[:6], echo[:6], 1.0, params).any()
     assert not radar_mcs_periods(axis, echo * 0, 1.0, params).any()
     # Two periods of 3 h: long enough in total, but neither is one MCS period
     assert not radar_mcs_periods(np.array([120, 120, 120, 0, 0, 120, 120, 120.0]), echo, 1.0, params).any()
+    # Six hours in total as 5 h + 1 h: not an MCS. With a gap of 2 time steps it is one period of 7 h
+    split = np.array([0, 120, 120, 120, 120, 120, 0, 120.0])
+    assert not radar_mcs_periods(split, echo, 1.0, params).any()
+    np.testing.assert_array_equal(radar_mcs_periods(split, echo, 1.0, dict(params, mcs_pf_gap=2)), split > 100)
+    # Six samples in a row with an hour without data after the fifth: also 5 h + 1 h
+    six = np.full(6, 120.0)
+    assert radar_mcs_periods(six, echo[:6], 1.0, params).all()
+    assert not radar_mcs_periods(six, echo[:6], 1.0, params, np.array([0, 1, 2, 3, 4, 6])).any()
+
+
+def test_time_steps():
+    """Missing hours count, files a few minutes off do not, and a noleap year has no 29 February."""
+    hour = 3600.0
+    np.testing.assert_array_equal(time_steps(1e9 + hour * np.array([0, 1, 2, 5, 6]), 1.0), [0, 1, 2, 5, 6])
+    # 5-minute data with irregular times: 4 to 6 minutes are one step, 10 minutes are two
+    np.testing.assert_array_equal(time_steps(1e9 + 60.0 * np.array([0, 6, 12, 16, 26]), 5 / 60), [0, 1, 2, 3, 5])
+    # 28 February 23:00 and 1 March 00:00 of a leap year
+    leap = np.array([np.datetime64("2020-02-28T23:00"), np.datetime64("2020-03-01T00:00")]).astype("datetime64[s]").astype(float)
+    np.testing.assert_array_equal(time_steps(leap, 1.0), [0, 25])
+    np.testing.assert_array_equal(time_steps(leap, 1.0, "noleap"), [0, 1])
+    # Without the times: the index
+    np.testing.assert_array_equal(time_steps([np.nan, 1e9, 2e9], 1.0), [0, 1, 2])
+    assert len(time_steps([], 1.0)) == 0
 
 
 def test_idc_periods():

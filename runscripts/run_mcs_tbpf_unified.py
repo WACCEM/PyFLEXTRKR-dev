@@ -11,7 +11,7 @@ Which MCS definition (the key robustmcs_definition, required when run_robustmcs 
              coefs_pf_rr, coefs_pf_skew, coefs_pf_heavyratio) (pyflextrkr/robustmcspf.py).
                                                                                       Replaces run_mcs_tbpf.py, run_mcs_tbpf_wrf.py, run_mcs_tbpf_gpm.py.
     radar    Feng et al. (2019), feature_type tb_pf_radar3d (Tb + 3-D radar reflectivity, SL3D): a PF with a major axis of at least
-             mcs_pf_majoraxis_thresh and convective 45-dBZ echo for longer than mcs_pf_durationthresh hours (pyflextrkr/robustmcs_radar.py).
+             mcs_pf_majoraxis_thresh and convective 45-dBZ echo for at least mcs_pf_durationthresh hours (pyflextrkr/robustmcs_radar.py).
                                                                                       Replaces run_mcs_tbpfradar3d.py, run_mcs_tbpfradar3d_wrf.py.
 
 Isolated deep convection (IDC) is tracked together with the MCS with track_idc: True (definition radar, stats_format: rows): see

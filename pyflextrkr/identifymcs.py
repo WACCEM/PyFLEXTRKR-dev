@@ -4,7 +4,7 @@ import os
 import sys
 import xarray as xr
 import logging
-from pyflextrkr.ft_utilities import load_sparse_trackstats
+from pyflextrkr.ft_utilities import get_calendar, load_sparse_trackstats, time_steps
 from pyflextrkr.smooth_trajectory import smooth_trajectory
 
 def identifymcs_tb(config):
@@ -91,7 +91,8 @@ def identifymcs_tb(config):
     # Identify MCSs
     trackidx_mcs, trackid_nonmcs, mcstype, mcsstatus = identify_mcs_tracks(
         trackstat_corearea, trackstat_coldarea, ntracks_all, mcs_tb_area_thresh,
-        timegap, time_resolution, duration_thresh, max_trackduration, fillval, logger
+        timegap, time_resolution, duration_thresh, max_trackduration, fillval, logger,
+        basetime, get_calendar(config)
     )
 
     ################################################################
@@ -349,6 +350,8 @@ def identify_mcs_tracks(
         max_trackduration,
         fillval, 
         logger,
+        basetime,
+        calendar="standard",
 ):
     """
     Identify tracks that meet MCS criteria based on area and duration thresholds.
@@ -374,6 +377,10 @@ def identify_mcs_tracks(
             Fill value for missing data
         logger: object
             Logger object for messages
+        basetime: numpy sparse array
+            Epoch time [s] for each track and time: hours without data are gaps
+        calendar: string (default: 'standard')
+            'standard' or 'noleap' (ft_utilities.get_calendar)
         
     Returns:
         tuple: (trackidx_mcs, trackid_nonmcs, mcstype, mcsstatus)
@@ -403,6 +410,9 @@ def identify_mcs_tracks(
         track_corearea = track_corearea[
             (~np.isnan(track_corearea)) & (track_corearea != 0)
         ]
+        # Time step of every entry (hours without data are gaps)
+        track_steps = time_steps(basetime[nt, :].data, time_resolution, calendar)
+        track_steps = track_steps[~np.isnan(track_ccsarea)]
         track_ccsarea = track_ccsarea[~np.isnan(track_ccsarea)]
 
         # Must have a cold core
@@ -413,7 +423,7 @@ def identify_mcs_tracks(
             nccs = len(iccs)
 
             # Find continuous times
-            groups = np.split(iccs, np.where(np.diff(iccs) > timegap)[0] + 1)
+            groups = np.split(iccs, np.where(np.diff(track_steps[iccs]) > timegap)[0] + 1)
             nbreaks = len(groups)
 
             # System may have multiple periods satisfying area and duration requirements
@@ -421,9 +431,9 @@ def identify_mcs_tracks(
             if len(iccs) > 0:
                 for t in range(0, nbreaks):
                     # Duration requirement
-                    # Duration length should be group's last index - first index + 1
+                    # Duration length should be group's last step - first step + 1
                     duration_group = np.multiply(
-                        (groups[t][-1] - groups[t][0] + 1), time_resolution
+                        (track_steps[groups[t][-1]] - track_steps[groups[t][0]] + 1), time_resolution
                     )
                     if duration_group >= duration_thresh:
                         mcstype[nt] = 1

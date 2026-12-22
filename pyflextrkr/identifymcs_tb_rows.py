@@ -40,6 +40,7 @@ import time
 
 import numpy as np
 
+from pyflextrkr.ft_utilities import get_calendar, time_steps
 from pyflextrkr.identifymcs_radar import find_mergesplit_parents
 from pyflextrkr.identifymcs_rows import dense_width, release_noncoexisting_fragments_flat
 from pyflextrkr.rowstats import FRAGMENT_KINDS, TableBuilder, gather_index, load_sparse_entries, write_rows
@@ -49,13 +50,13 @@ from pyflextrkr.smooth_trajectory import smooth_trajectory
 TRACK_TYPE_MCS, TRACK_TYPE_IDC = 1, 2
 
 
-def identify_tb_mcs_track(core_area, cold_area, time_resolution, area_thresh, duration_thresh, gap):
+def identify_tb_mcs_track(core_area, cold_area, time_resolution, area_thresh, duration_thresh, gap, steps=None):
     """
     The Tb test of one track: at which times is it an MCS?
 
     A track needs a cold core (a non-zero core area at some time). Its cold cloud shield area is core + cold area. The times with a
     shield area above area_thresh are split into periods at gaps of more than `gap` time steps; every period that lasts at least
-    duration_thresh hours (last index - first index + 1 time steps) is an MCS period.
+    duration_thresh hours (last step - first step + 1 time steps) is an MCS period.
 
     Args:
         core_area, cold_area: float arrays [duration]
@@ -68,6 +69,8 @@ def identify_tb_mcs_track(core_area, cold_area, time_resolution, area_thresh, du
             Minimum duration of a period [hours] (mcs_tb_duration_thresh).
         gap: int
             Largest gap in time steps that still joins two times into one period (mcs_tb_gap).
+        steps: int array [duration] (default: None = 0, 1, 2, ...)
+            Time step number of every time of the track (ft_utilities.time_steps): hours without data are gaps.
 
     Returns:
         status: bool array [duration]
@@ -76,6 +79,7 @@ def identify_tb_mcs_track(core_area, cold_area, time_resolution, area_thresh, du
             True if there is at least one such period.
     """
     status = np.zeros(len(core_area), dtype=bool)
+    steps = np.arange(len(core_area)) if steps is None else steps
     # Must have a cold core: some non-zero, non-NaN core area, and a positive one
     core = core_area[(~np.isnan(core_area)) & (core_area != 0)]
     if core.shape[0] == 0 or not np.nanmax(core > 0):
@@ -86,11 +90,11 @@ def identify_tb_mcs_track(core_area, cold_area, time_resolution, area_thresh, du
     if len(iccs) == 0:
         return status, False
     # Periods of consecutive times, and the duration test of every period
-    groups = np.split(iccs, np.where(np.diff(iccs) > gap)[0] + 1)
+    groups = np.split(iccs, np.where(np.diff(steps[iccs]) > gap)[0] + 1)
     is_mcs = False
     for group in groups:
-        # Duration of the period: last index - first index + 1 time steps, in hours
-        duration_group = np.multiply(group[-1] - group[0] + 1, time_resolution)
+        # Duration of the period: last step - first step + 1 time steps, in hours
+        duration_group = np.multiply(steps[group[-1]] - steps[group[0]] + 1, time_resolution)
         if duration_group >= duration_thresh:
             status[group] = True
             is_mcs = True
@@ -331,6 +335,7 @@ def identifymcs_tb_rows(config):
     #########################################################################
     # MCS test, per track
     #########################################################################
+    calendar = get_calendar(config)
     is_mcs = np.zeros(ntracks_all, dtype=bool)
     mcs_period_flat = np.zeros(nentries, dtype=bool)
     # Only a track with a cold cloud shield area above the threshold at some time can be an MCS: the others are not looked at
@@ -341,8 +346,9 @@ def identifymcs_tb_rows(config):
     # Loop over the tracks that have such a time
     for nt in np.flatnonzero(n_big > 0):
         sl = slice(offsets[nt], offsets[nt + 1])
-        # The Tb test of this track: the times of its MCS periods
-        status, track_is_mcs = identify_tb_mcs_track(core_area[sl], cold_area[sl], time_resolution, mcs_tb_area_thresh, duration_thresh, gap)
+        # The Tb test of this track: the times of its MCS periods (hours without data are gaps)
+        status, track_is_mcs = identify_tb_mcs_track(core_area[sl], cold_area[sl], time_resolution, mcs_tb_area_thresh, duration_thresh, gap,
+                                                     time_steps(basetime[sl], time_resolution, calendar))
         mcs_period_flat[sl] = status
         is_mcs[nt] = track_is_mcs
     logger.info(f"Number of Tb defined MCS: {np.count_nonzero(is_mcs)}")

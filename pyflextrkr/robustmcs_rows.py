@@ -8,7 +8,7 @@ row tables as input (the output of matchtbpf_rows) and as output. The definition
     feng21   the definition of robustmcspf.define_robust_mcs_pf   (coefs_pf_area, coefs_pf_rr, coefs_pf_skew, coefs_pf_heavyratio, ...)
     mcsmip   the definition of robustmcspf_saag.define_robust_mcs_pf   (mcs_min_rainvol_thresh, heavy_rainrate_thresh, ...)
     radar    the definition of robustmcs_radar.define_robust_mcs_radar, for feature_type tb_pf_radar3d: the largest PF has a major axis of
-             at least mcs_pf_majoraxis_thresh and convective echo of 45 dBZ or more for longer than mcs_pf_durationthresh (Feng et al. 2019).
+             at least mcs_pf_majoraxis_thresh and convective echo of 45 dBZ or more for at least mcs_pf_durationthresh hours (Feng et al. 2019).
              The MCS are staged into lifecycle stages (Feng et al. 2019, pyflextrkr/mcs_lifecycle.py): see radar_lifecycle.
 
 With track_idc: True (definition radar) the tables also hold isolated deep convection (IDC, track_type 2 of identifymcs_tb_rows): a
@@ -32,6 +32,7 @@ import warnings
 
 import numpy as np
 
+from pyflextrkr.ft_utilities import get_calendar, time_steps
 from pyflextrkr.identifymcs_radar import mcs_params_from_config, number_mcs_tracks
 from pyflextrkr.identifymcs_tb_rows import TRACK_TYPE_IDC, TRACK_TYPE_MCS
 from pyflextrkr.mcs_lifecycle import (_time_axis, classify_lifecycle, effective_constants_text, lifecycle_global_attrs, lifecycle_method,
@@ -44,7 +45,7 @@ DEFINITIONS = ("feng21", "mcsmip", "radar")
 LIFECYCLE_INPUTS = "line: pf_coremajoraxis__0; convective area: sum of pf_ccarea; stratiform area: sum of pf_sfarea"
 
 
-def feng21_mcs_periods(pf_majoraxis, pf_area, pf_rainrate, pf_skewness, volrain_all, volrain_heavy, time_res, params):
+def feng21_mcs_periods(pf_majoraxis, pf_area, pf_rainrate, pf_skewness, volrain_all, volrain_heavy, time_res, params, steps=None):
     """
     The robust MCS test of one track by the definition of Feng et al. (2021): at which times is it an MCS?
 
@@ -63,12 +64,15 @@ def feng21_mcs_periods(pf_majoraxis, pf_area, pf_rainrate, pf_skewness, volrain_
         params: dictionary
             mcs_pf_majoraxis_thresh, max_pf_majoraxis_thresh, mcs_pf_durationthresh, mcs_pf_gap, coefs_pf_area, coefs_pf_rr,
             coefs_pf_skew, coefs_pf_heavyratio.
+        steps: int array [duration] (default: None = 0, 1, 2, ...)
+            Time step number of every time of the track (ft_utilities.time_steps): hours without data are gaps.
 
     Returns:
         status: bool array [duration]
             True at the times of the MCS periods.
     """
     status = np.zeros(len(pf_majoraxis), dtype=bool)
+    steps = np.arange(len(pf_majoraxis)) if steps is None else steps
     # PF major axis length criteria
     ipfmcs = np.flatnonzero((pf_majoraxis >= params["mcs_pf_majoraxis_thresh"]) & (pf_majoraxis <= params["max_pf_majoraxis_thresh"]))
     nipfmcs = len(ipfmcs)
@@ -76,11 +80,11 @@ def feng21_mcs_periods(pf_majoraxis, pf_area, pf_rainrate, pf_skewness, volrain_
     if nipfmcs == 0 or not nipfmcs * time_res > params["mcs_pf_durationthresh"]:
         return status
     # Periods of consecutive times
-    groups = np.split(ipfmcs, np.where(np.diff(ipfmcs) > params["mcs_pf_gap"])[0] + 1)
+    groups = np.split(ipfmcs, np.where(np.diff(steps[ipfmcs]) > params["mcs_pf_gap"])[0] + 1)
     # Loop over the periods: the duration test and the criteria fitted to the duration
     for group in groups:
-        # Duration of the period: last index - first index + 1 time steps, in hours
-        igroup_duration = np.multiply(group[-1] - group[0] + 1, time_res)
+        # Duration of the period: last step - first step + 1 time steps, in hours
+        igroup_duration = np.multiply(steps[group[-1]] - steps[group[0]] + 1, time_res)
         if not igroup_duration >= params["mcs_pf_durationthresh"]:
             continue
         # The PF area, rain rate, skewness and heavy rain ratio that a period of this duration has to exceed
@@ -102,7 +106,7 @@ def feng21_mcs_periods(pf_majoraxis, pf_area, pf_rainrate, pf_skewness, volrain_
     return status
 
 
-def mcsmip_mcs_periods(pf_majoraxis, pf_maxrainrate, volrain_all, time_res, params):
+def mcsmip_mcs_periods(pf_majoraxis, pf_maxrainrate, volrain_all, time_res, params, steps=None):
     """
     The robust MCS test of one track by the MCSMIP definition: at which times is it an MCS?
 
@@ -123,12 +127,15 @@ def mcsmip_mcs_periods(pf_majoraxis, pf_maxrainrate, volrain_all, time_res, para
         params: dictionary
             mcs_pf_majoraxis_thresh, max_pf_majoraxis_thresh, mcs_pf_durationthresh, mcs_pf_gap, heavy_rainrate_thresh,
             mcs_min_rainvol_thresh, mcs_volrain_duration_thresh.
+        steps: int array [duration] (default: None = 0, 1, 2, ...)
+            Time step number of every time of the track (ft_utilities.time_steps): hours without data are gaps.
 
     Returns:
         status: bool array [duration]
             True at the times of the MCS periods.
     """
     status = np.zeros(len(pf_majoraxis), dtype=bool)
+    steps = np.arange(len(pf_majoraxis)) if steps is None else steps
     # PF major axis length criteria
     ipfmcs = np.flatnonzero((pf_majoraxis >= params["mcs_pf_majoraxis_thresh"]) & (pf_majoraxis <= params["max_pf_majoraxis_thresh"]))
     nipfmcs = len(ipfmcs)
@@ -136,10 +143,10 @@ def mcsmip_mcs_periods(pf_majoraxis, pf_maxrainrate, volrain_all, time_res, para
     if nipfmcs == 0 or not nipfmcs * time_res > params["mcs_pf_durationthresh"]:
         return status
     # Periods of consecutive times
-    groups = np.split(ipfmcs, np.where(np.diff(ipfmcs) > params["mcs_pf_gap"])[0] + 1)
+    groups = np.split(ipfmcs, np.where(np.diff(steps[ipfmcs]) > params["mcs_pf_gap"])[0] + 1)
     # Loop over the periods: the duration test and the rain rate and rain volume criteria
     for group in groups:
-        igroup_duration = np.multiply(group[-1] - group[0] + 1, time_res)
+        igroup_duration = np.multiply(steps[group[-1]] - steps[group[0]] + 1, time_res)
         if not igroup_duration >= params["mcs_pf_durationthresh"]:
             continue
         # Hours with a heavy maximum rain rate and hours with a large rain volume
@@ -152,13 +159,13 @@ def mcsmip_mcs_periods(pf_majoraxis, pf_maxrainrate, volrain_all, time_res, para
     return status
 
 
-def radar_mcs_periods(pf_majoraxis, pf_cc45area, time_res, params):
+def radar_mcs_periods(pf_majoraxis, pf_cc45area, time_res, params, steps=None):
     """
     The robust MCS test of one track by the radar definition: at which times is it an MCS?
 
-    The times when the largest PF has a major axis of at least mcs_pf_majoraxis_thresh and convective echo of at least 45 dBZ must
-    last longer than mcs_pf_durationthresh hours in total; they are split into periods at gaps of more than mcs_pf_gap time steps, and
-    a period of at least mcs_pf_durationthresh hours is an MCS period (robustmcs_radar.define_robust_mcs_radar).
+    The times when the largest PF has a major axis of at least mcs_pf_majoraxis_thresh and convective echo of at least 45 dBZ are split
+    into periods at gaps of more than mcs_pf_gap time steps. A period of at least mcs_pf_durationthresh hours is an MCS period
+    (robustmcs_radar.define_robust_mcs_radar). mcs_pf_durationthresh: 6 with hourly data is the "longer than 5 hours" of Feng et al. (2019).
 
     Args:
         pf_majoraxis, pf_cc45area: float32 arrays [duration]
@@ -167,19 +174,22 @@ def radar_mcs_periods(pf_majoraxis, pf_cc45area, time_res, params):
             Hours per time step.
         params: dictionary
             mcs_pf_majoraxis_thresh, mcs_pf_durationthresh, mcs_pf_gap.
+        steps: int array [duration] (default: None = 0, 1, 2, ...)
+            Time step number of every time of the track (ft_utilities.time_steps): hours without data are gaps.
 
     Returns:
         status: bool array [duration]
             True at the times of the MCS periods.
     """
     status = np.zeros(len(pf_majoraxis), dtype=bool)
+    steps = np.arange(len(pf_majoraxis)) if steps is None else steps
     ipfmcs = np.flatnonzero((pf_majoraxis >= params["mcs_pf_majoraxis_thresh"]) & (pf_cc45area > 0))
-    # Duration threshold on the whole set of times (strictly longer)
-    if len(ipfmcs) == 0 or not len(ipfmcs) * time_res > params["mcs_pf_durationthresh"]:
+    # Duration threshold on the whole set of times (at least, as for every period below)
+    if len(ipfmcs) == 0 or not len(ipfmcs) * time_res >= params["mcs_pf_durationthresh"]:
         return status
     # Loop over the periods of consecutive times: the duration test
-    for group in np.split(ipfmcs, np.where(np.diff(ipfmcs) > params["mcs_pf_gap"])[0] + 1):
-        if (group[-1] - group[0] + 1) * time_res >= params["mcs_pf_durationthresh"]:
+    for group in np.split(ipfmcs, np.where(np.diff(steps[ipfmcs]) > params["mcs_pf_gap"])[0] + 1):
+        if (steps[group[-1]] - steps[group[0]] + 1) * time_res >= params["mcs_pf_durationthresh"]:
             status[group] = True
     return status
 
@@ -388,6 +398,11 @@ def define_robust_mcs_pf_rows(config):
     # The robust MCS test, per track
     #########################################################################
     status_flat = np.zeros(nentries, dtype=bool)
+    calendar = get_calendar(config)
+    if definition == "radar":
+        # The rule in use: a config from before December 2026 has 5 for "longer than 5 hours", which is 6 now
+        logger.info(f"MCS: PF major axis >= {params['mcs_pf_majoraxis_thresh']} km with convective 45-dBZ echo for at least "
+                    f"{params['mcs_pf_durationthresh']} h (mcs_pf_durationthresh)")
     # With track_idc the tables also hold IDC, which are not tested as MCS
     track_idc = config.get("track_idc", False)
     if track_idc and "track_type" not in tables.tracks:
@@ -398,13 +413,15 @@ def define_robust_mcs_pf_rows(config):
         sl = slice(offsets[nt], offsets[nt + 1])
         if duration[nt] <= 0:
             continue
+        # Time step of every entry: hours without data are gaps
+        steps = time_steps(entries["base_time"][sl], time_res, calendar)
         if definition == "feng21":
             status_flat[sl] = feng21_mcs_periods(pf_majoraxis[sl], pf_area[sl], pf_rainrate[sl], pf_skewness[sl], volrain_all[sl],
-                                                 volrain_heavy[sl], time_res, params)
+                                                 volrain_heavy[sl], time_res, params, steps)
         elif definition == "radar":
-            status_flat[sl] = radar_mcs_periods(pf_majoraxis[sl], pf_cc45area[sl], time_res, params)
+            status_flat[sl] = radar_mcs_periods(pf_majoraxis[sl], pf_cc45area[sl], time_res, params, steps)
         else:
-            status_flat[sl] = mcsmip_mcs_periods(pf_majoraxis[sl], pf_maxrainrate[sl], volrain_all[sl], time_res, params)
+            status_flat[sl] = mcsmip_mcs_periods(pf_majoraxis[sl], pf_maxrainrate[sl], volrain_all[sl], time_res, params, steps)
     # Robust MCS: the tracks with at least one MCS time
     has_status = np.zeros(ntracks, dtype=bool)
     nonempty = duration > 0

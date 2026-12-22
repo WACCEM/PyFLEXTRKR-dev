@@ -11,8 +11,8 @@ import xarray as xr
 
 from pyflextrkr import robustmcspf, robustmcspf_saag
 from pyflextrkr.robustmcs_rows import (define_robust_mcs_pf_rows, feng21_mcs_periods, mcsmip_mcs_periods, robustmcs_params)
-from pyflextrkr.rowstats import dense_to_rows, read_tables, rows_to_dense, table_differences
-from synthetic_tbpf import NMAXPF, assert_same_dense, random_pf_stats_file, tb_config
+from pyflextrkr.rowstats import dense_to_rows, read_tables, rows_to_dense, table_differences, write_rows
+from synthetic_tbpf import NMAXPF, add_missing_hours, assert_same_dense, random_pf_stats_file, tb_config
 
 DENSE_STEP = {"feng21": robustmcspf.define_robust_mcs_pf, "mcsmip": robustmcspf_saag.define_robust_mcs_pf}
 
@@ -89,6 +89,21 @@ def test_a_pf_major_axis_exactly_at_the_lifetime_threshold_is_counted_as_that_va
     dense_file, dense, rows = run_both(tmp_path, 2, definition, mcs_pf_majoraxis_thresh=30, max_pf_majoraxis_thresh=70)
     assert (rows.tracks["pf_lifetime"] > rows.duration).any()
     assert np.array_equal(rows.tracks["pf_lifetime"], dense.tracks["pf_lifetime"])
+
+
+@pytest.mark.parametrize("definition", ["feng21", "mcsmip"])
+@pytest.mark.parametrize("seed", range(3))
+def test_rows_step_equals_dense_step_with_missing_hours(tmp_path, definition, seed):
+    stats = str(tmp_path) + "/"
+    config = tb_config(stats, robustmcs_definition=definition, mcs_pf_majoraxis_thresh=30, max_pf_majoraxis_thresh=70)
+    dense_file, folder = random_pf_stats_file(stats, seed, config)
+    n_complete = len(read_tables(define_robust_mcs_pf_rows(config)).duration)
+    # Two missing hours after every sixth time step, in the dense file and in the row tables
+    add_missing_hours(dense_file, {n: 2 for n in range(4, 120, 6)})
+    write_rows(dense_to_rows(dense_file), folder)
+    dense, rows = dense_to_rows(DENSE_STEP[definition](config)), read_tables(define_robust_mcs_pf_rows(config))
+    assert table_differences(dense, rows) == []
+    assert 0 < len(rows.duration) < n_complete
 
 
 def test_the_periods_of_one_track_for_both_definitions():

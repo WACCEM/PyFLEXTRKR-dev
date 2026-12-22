@@ -63,6 +63,8 @@ Tb+PF runs, which keep only the MCS, use an older rule: every short track with a
 
 "More than 5 hours" and "at least 6 hours" are the same for hourly data. The CCS durations are not: "more than 6" needs 7 hourly times.
 
+Hours without data count as a gap: 5 hours, a missing hour and 1 more hour are not 6 consecutive hours. Runs before December 2026 counted them as consecutive, and also counted 5 + 1 separate hours as "more than 5".
+
 ## Input data
 
 All the variables must be on one common grid, one time per file. They can come in one file or in several.
@@ -136,7 +138,7 @@ input_sources:
 | Key | Example | Meaning |
 |---|---|---|
 | `mcs_tb_area_thresh`, `mcs_tb_duration_thresh` | 60000, 6 | CCS area [km²], and for at least this long [h] |
-| `mcs_pf_majoraxis_thresh`, `mcs_pf_durationthresh` | 100, 5 | PF major axis [km] with convective 45-dBZ echo, for **more than** this long [h] |
+| `mcs_pf_majoraxis_thresh`, `mcs_pf_durationthresh` | 100, 6 | PF major axis [km] with convective 45-dBZ echo, for **at least** this long [h]. Configs from before December 2026 have 5, which meant "more than 5": change it to 6 |
 | `mcs_tb_merge_duration`, `mcs_tb_split_duration` | 6, 6 | Tracks shorter than this [h] that merge into / split from an MCS are folded into it, if they live completely within it |
 | `mcs_lifecycle_thresh`, `mcs_lifecycle_line_thresh` | 0, 100 | [Lifecycle stages](#lifecycle-stages): the MCS that live at least this long [h] are staged (0: all); a convective line is a convective core at least this long [km] |
 | `mcs_lifecycle_gap_hour`, `mcs_lifecycle_smooth_hour`, `mcs_lifecycle_sf_stat` | 1, 0.5, median | Longer interruptions end a mature stage [h]; running median of the inputs [h] (hourly: no smoothing); the stratiform floor of the mature stage |

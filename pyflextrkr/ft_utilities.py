@@ -662,6 +662,33 @@ def elapsed_seconds(t_new, t_ref, calendar="standard"):
     return seconds
 
 
+def time_steps(basetime, time_resolution, calendar="standard"):
+    """
+    The time step number of every sample of a track, so that hours without data count as a gap.
+
+    The index of a sample is not a time: a file that is missing leaves no sample, and the samples before and after it are neighbors in
+    the index. Here every step is the time since the sample before it, rounded to whole time steps (at least 1, so that files a few
+    minutes off the regular times are still consecutive).
+
+    Args:
+        basetime: array-like [nsamples]
+            Epoch time [s] of the samples, ascending.
+        time_resolution: float
+            Hours per time step (datatimeresolution).
+        calendar: string (default: 'standard')
+            'standard' or 'noleap' (from get_calendar): with 'noleap' 28 February 23:00 -> 1 March 00:00 is one hourly step.
+
+    Returns:
+        steps: int array [nsamples]
+            0 for the first sample. 0, 1, 2, ... if no data are missing, and also if a time is not known (0 or not finite).
+    """
+    basetime = np.asarray(basetime, dtype=float)
+    if len(basetime) < 2 or not np.all(np.isfinite(basetime) & (basetime != 0)):
+        return np.arange(len(basetime))
+    step = np.rint(elapsed_seconds(basetime[1:], basetime[:-1], calendar) / 3600.0 / time_resolution).astype(np.int64)
+    return np.concatenate([[0], np.cumsum(np.maximum(step, 1))])
+
+
 def convert_to_cftime(datetime, calendar):
     """
     Convert a pandas.Timestamp object to a cftime object based on the calendar type.

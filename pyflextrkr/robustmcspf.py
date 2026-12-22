@@ -5,6 +5,7 @@ import sys
 import time
 import warnings
 import logging
+from pyflextrkr.ft_utilities import get_calendar, time_steps
 
 def define_robust_mcs_pf(config):
     """
@@ -62,6 +63,8 @@ def define_robust_mcs_pf(config):
     # pf_accumrain = ds_pf['pf_accumrain'].data
     # pf_accumrainheavy = ds_pf['pf_accumrainheavy'].data
     time_res = float(ds_pf.attrs["time_resolution_hour"])
+    basetime = ds_pf["base_time"].data
+    calendar = get_calendar(config)
     # mcs_ir_areathresh = float(data.attrs["MCS_IR_area_thresh_km2"])
     # mcs_ir_durationthresh = float(data.attrs["MCS_IR_duration_thresh_hr"])
     # mcs_ir_eccentricitythresh = float(data.attrs["MCS_IR_eccentricity_thres"])
@@ -119,9 +122,11 @@ def define_robust_mcs_pf(config):
             # Apply duration threshold to entire time period
             if nipfmcs * time_res > mcs_pf_durationthresh:
 
+                # Time step of every time (hours without data are gaps)
+                steps = time_steps(basetime[nt, 0:ilength], time_res, calendar)
                 # Find continuous duration indices
                 groups = np.split(
-                    ipfmcs, np.where(np.diff(ipfmcs) > mcs_pf_gap)[0] + 1
+                    ipfmcs, np.where(np.diff(steps[ipfmcs]) > mcs_pf_gap)[0] + 1
                 )
                 nbreaks = len(groups)
 
@@ -133,9 +138,9 @@ def define_robust_mcs_pf(config):
                     igroup_indices = np.array(np.copy(groups[igroup][:]))
                     nigroup = len(igroup_indices)
 
-                    # Duration length should be group's last index - first index + 1
+                    # Duration length should be group's last step - first step + 1
                     igroup_duration = np.multiply(
-                        (groups[igroup][-1] - groups[igroup][0] + 1), time_res
+                        (steps[groups[igroup][-1]] - steps[groups[igroup][0]] + 1), time_res
                     )
 
                     # Compute PF fit values using the coefficients

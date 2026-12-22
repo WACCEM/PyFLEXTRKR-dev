@@ -156,7 +156,7 @@ mcs_tb_gap: 1  # [unitless] Allowable temporal gap in Tb data for MCS area thres
 # MCS PF parameters
 mcs_pf_majoraxis_thresh:  100  # [km] MCS PF major axis length lower limit
 max_pf_majoraxis_thresh:  1800  # [km] MCS PF major axis length upper limit
-mcs_pf_durationthresh:  5  # [hour] PF minimum length of mcs
+mcs_pf_durationthresh:  6  # [hour] PF minimum length of mcs: at least this long (was: longer than 5)
 mcs_pf_majoraxis_for_lifetime:  20  # [km] Minimum PF size to count PF lifetime
 mcs_pf_gap:  1  # [unitless] Allowable temporal gap in PF data for MCS characteristics
 

@@ -339,7 +339,7 @@ the key `calendar` this 25 h is a data gap (longer than `timegap: 3.1`): tracksi
 chunk of a campaign has a last cloudid file (1 March 00:00, the seam file) that is in no pair.
 
 `calendar: noleap` (the E3SM templates) makes the tests that decide whether two files are consecutive measure the time in the calendar of the data (`ft_utilities.elapsed_seconds`, no 29
-February): the pair test of tracksingle, the gap test of gettracks, the missing-pair check of the step checks and the stitching (a global attribute `calendar` of the track numbers file, written
+February): the pair test of tracksingle, the gap test of gettracks, the periods of the MCS duration tests (`mcs_tb_gap`, `mcs_pf_gap`), the missing-pair check of the step checks and the stitching (a global attribute `calendar` of the track numbers file, written
 only when it is not `standard`, tells the stitching). Nothing else changes: file names and the stored `base_time` keep the Gregorian dates, so the `base_time` of a track that crosses 29 February has a jump of 25 h
 at that step in the files (compute durations from the number of times, not from `base_time` differences). Years without a 29 February give the same files with either value. Data with a real
 29 February (IMERG, GPM, WRF with a standard calendar) use `standard` (or no key).

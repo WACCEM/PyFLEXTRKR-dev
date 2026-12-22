@@ -6,6 +6,7 @@ import time
 import warnings
 import logging
 import pandas as pd
+from pyflextrkr.ft_utilities import get_calendar, time_steps
 
 def define_robust_mcs_radar(config):
     """
@@ -21,6 +22,9 @@ def define_robust_mcs_radar(config):
     """
     logger = logging.getLogger(__name__)
     logger.info("Identifying robust MCS based on PF statistics")
+    # The rule in use: a config from before December 2026 has 5 for "longer than 5 hours", which is 6 now
+    logger.info(f"MCS: PF major axis >= {config['mcs_pf_majoraxis_thresh']} km with convective 45-dBZ echo for at least "
+                f"{config['mcs_pf_durationthresh']} h (mcs_pf_durationthresh)")
 
     mcspfstats_filebase = config["mcspfstats_filebase"]
     mcsrobust_filebase = config["mcsrobust_filebase"]
@@ -62,6 +66,8 @@ def define_robust_mcs_radar(config):
     fillval = ds_pf["mcs_status"].attrs["_FillValue"]
     fillval_f = ds_pf["pf_area"].attrs["_FillValue"]
     time_res = float(ds_pf.attrs["time_resolution_hour"])
+    basetime = ds_pf["base_time"].data
+    calendar = get_calendar(config)
 
     ##################################################
     # Initialize matrices
@@ -100,10 +106,12 @@ def define_robust_mcs_radar(config):
 
         if nipfmcs > 0:
             # Apply duration threshold to entire time period
-            if (nipfmcs * time_res) > mcs_pf_durationthresh:
+            if (nipfmcs * time_res) >= mcs_pf_durationthresh:
 
+                # Time step of every time (hours without data are gaps)
+                steps = time_steps(basetime[nt, 0:ilength], time_res, calendar)
                 # Find continuous duration indices
-                groups = np.split(ipfmcs, np.where(np.diff(ipfmcs) > mcs_pf_gap)[0] + 1)
+                groups = np.split(ipfmcs, np.where(np.diff(steps[ipfmcs]) > mcs_pf_gap)[0] + 1)
                 nbreaks = len(groups)
 
                 # Loop over each sub-period "group"
@@ -114,9 +122,9 @@ def define_robust_mcs_radar(config):
                     igroup_indices = np.array(np.copy(groups[igroup][:]))
                     nigroup = len(igroup_indices)
 
-                    # Duration length: group's last index - first index + 1
+                    # Duration length: group's last step - first step + 1
                     igroup_duration = np.multiply(
-                        (groups[igroup][-1] - groups[igroup][0] + 1), time_res
+                        (steps[groups[igroup][-1]] - steps[groups[igroup][0]] + 1), time_res
                     )
 
                     # Group satisfies duration threshold
