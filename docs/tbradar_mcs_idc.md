@@ -78,8 +78,10 @@ All the variables must be on one common grid, one time per file. They can come i
 | Radar reflectivity | `reflectivity_varname` | dBZ, `[time, z, lat, lon]` | MRMS 3D mosaic, 33 levels |
 | Height of the levels | `z_coordname` | km above sea level (`input_convert` if it is in m) | `heightAboveSea` |
 | Precipitation | `pcp_varname` | mm/h, `[time, lat, lon]` | Stage IV |
-| Melting level | `meltlevel_varname` | km above sea level, `[time, lat, lon]` | ERA5; missing values become -2 km |
+| Melting level | `meltlevel_varname` | km above sea level, `[time, lat, lon]` | ERA5; a missing pixel becomes -2 km ([why](#missing-melting-level)) |
 | Longitude, latitude | `x_coordname`, `y_coordname` | degrees, 1D or 2D | 0.0364 degree MergedIR grid |
+
+<a id="missing-melting-level"></a>**Missing melting level.** In the ERA5 files the melting level is missing where the whole column is below freezing: nowhere in summer, on 22-48 % of the domain in February 2021. These pixels get -2 km (`sl3d_meltlevel_fill`), so all their echo is above the melting level. If a time has no melting level at all (a missing file), SL3D uses a climatology by month and latitude, and the log has a warning.
 
 **One combined file per time** (`clouddata_path`, `databasename`, `time_format`):
 
@@ -107,6 +109,8 @@ input_sources:
 | `pass_varname` | Other 2D variables to copy to the pixel-level files: `{input name: output name}` |
 
 **No echo is not missing coverage.** A radar file can have a flag for "observed, no echo" (-99 in the combined MRMS files, -9999 in the separate MRMS and GridRad files) and another for "not observed" (NaN). List the no-echo flags in `reflectivity_noecho_values`. The flag may be -9999, as in the regridded GridRad files. If you regrid the reflectivity yourself, do it in linear units with no echo as zero, and not in dBZ with the flag as a number ([why](#no-echo--99-dbz-in-sl3d)).
+
+In the 5 x 5 mean that finds the PFs, no echo counts as 0 dBZ and pixels that are not observed are left out. Runs before December 2026 left out both, which made the PFs too large at their edges: by 10 % in one hour of GridRad v3.1 (2 July 2010, 06 UTC), by 0.5 % in one of MRMS (2 July 2021, 06 UTC).
 
 ## Config parameters
 
@@ -375,7 +379,7 @@ These rules are not in the papers, and the result depends on them. All of them w
 | Missing Tb | Mean of the valid pixels in 3 x 3 pixels, once, not at the edge of the domain | `idclouds_core_sat.pro` |
 | Cold cores | Tb smoothed over 11 x 11 pixels (`smooth(t108, 10)` uses the next odd width). PyFLEXTRKR with 10 gives half weight to the outer pixels | `subroutine_futyan_idclouds_v4.pro` |
 | Growing the cores | All the cores grow by one ring at a time, the largest first | the same |
-| Reflectivity that joins CCSs | 2 km, or 3 km where 2 km is not observed. No echo is **-9999** in the 5 x 5 mean, so one such pixel in the box removes the PF there. Corners connect pixels (8 neighbors) | `idclouds_core_sat.pro` |
+| Reflectivity that joins CCSs | 2 km, or 3 km where 2 km is not observed. No echo is **-9999** in the 5 x 5 mean, so one such pixel in the box removes the PF there. PyFLEXTRKR uses 0 dBZ for no echo. Corners connect pixels (8 neighbors) | `idclouds_core_sat.pro` |
 | Pixels that a PF adds to a CCS | Only those below 261 K. PyFLEXTRKR adds them at any Tb | the same |
 | Links between two hours | More than 50 % overlap of the pixels below 225 K, **or** of those below 241 K. PyFLEXTRKR uses all the pixels of the cloud | `tracksingle_core.pro` |
 | **PF size** | The mask (convective or precipitating stratiform, rain > 1 mm/h) is **widened by 3 x 3 pixels** "to remove missing pixels and connect nearby PFs", then labeled with 8 neighbors | `match_sat_gridrad_tracks_optimization_fullback_update.pro`, lines 337 and 694 |

@@ -1,13 +1,15 @@
 """Tests of the SL3D classification (pyflextrkr/sl3d_func.py) with synthetic 3D reflectivity."""
 import importlib.util
 import os
+from unittest import mock
 
 import numpy as np
 import pandas as pd
 import pytest
 import xarray as xr
 
-from pyflextrkr.sl3d_func import background_halfwidth, layer_thickness, nanmedian_at_echo, run_sl3d, sl3d_params
+from pyflextrkr.idclouds_tbpf import linkpf_field
+from pyflextrkr.sl3d_func import background_halfwidth, gridrad_sl3d, layer_thickness, nanmedian_at_echo, run_sl3d, sl3d_params
 
 
 def make_dataset(heights=np.arange(1, 16), seed=0, missing=False):
@@ -176,3 +178,52 @@ def test_no_echo_fill_changes_only_the_background():
     np.testing.assert_array_equal(classify(same, **dict(keys, reflectivity_noecho_values=[-9999.0], sl3d_noecho_fill=0)), zero)
     with pytest.raises(ValueError, match="exclude each other"):
         classify(flagged, sl3d_noecho_fill=0, sl3d_noecho_as_value=True, **keys)
+
+
+def test_observed_masks_and_the_field_of_the_pf_step():
+    """Clear air is 0 in the PF field and pixels without radar data stay missing; the output reflectivity is missing in both."""
+    ds = make_dataset()
+    refl = ds["refl"].values
+    refl[0, :, :, :10] = -99.0                         # clear air in the whole column
+    refl[0, :, :, 10:15] = np.nan                      # no radar data
+    refl[0, :4, :, 15:20] = np.nan                     # no data below 5 km, echo above
+    refl[0, :2, :, 20:25] = -99.0                      # clear air at 1-2 km, echo above
+    out, attrs = run_sl3d(ds, dict(CONFIG, reflectivity_noecho_values=[-99.0]))
+    row = lambda name: [bool(out[name][30, i]) for i in (5, 12, 17, 22, 40)]
+    assert row("observed_comp") == [True, False, True, True, True] and row("observed_lowlevel") == [True, False, False, True, True]
+    assert set(out) - set(attrs) == {"observed_comp", "observed_lowlevel"}
+    comp, field = out["reflectivity_comp"], linkpf_field(out["reflectivity_comp"], out["observed_comp"])
+    assert np.isnan(comp[:, :15]).all() and (field[:, :10] == 0).all() and np.isnan(field[:, 10:15]).all()
+    np.testing.assert_array_equal(field[:, 15:], np.maximum(comp[:, 15:], 0))
+    low = linkpf_field(out["reflectivity_lowlevel"], out["observed_lowlevel"])
+    assert (low[:, 20:25] == 0).all() and np.isnan(low[:, 15:20]).all()
+    # With the low level filled from above up to 5 km, it is observed there
+    filled = run_sl3d(ds, dict(CONFIG, reflectivity_noecho_values=[-99.0], dbz_lowlevel_fill_height=5.0))[0]
+    assert filled["observed_lowlevel"][:, 15:20].all() and not filled["observed_lowlevel"][:, 10:15].any()
+    # Without the mask the missing pixels stay missing
+    np.testing.assert_array_equal(np.isnan(linkpf_field(comp)), np.isnan(comp))
+
+
+def test_melting_level_climatology_only_without_any_data(caplog):
+    """A field without any value gives the climatology; missing pixels in a field with values are below freezing (-2 km)."""
+    # A wide area of 46 dBZ up to 4 km (July, 35 N): convective only if it is above the melting level
+    ds = make_dataset()
+    ds["refl"][:] = np.where(ds["z"] <= 4, 46.0, np.nan)[None, :, None, None]
+    levels = {}
+    # The classification with the melting level that it gets
+    def spy(data, config, zmelt=None):
+        levels["zmelt"] = zmelt
+        return gridrad_sl3d(data, config, zmelt=zmelt)
+    with mock.patch("pyflextrkr.sl3d_func.gridrad_sl3d", side_effect=spy):
+        ds["zmelt"][0, :, :30] = np.nan
+        classify(ds)
+        assert (levels["zmelt"][:, :30] == -2).all() and (levels["zmelt"][:, 30:] > 4).all() and "climatology" not in caplog.text
+        ds["zmelt"][:] = np.nan
+        no_data = classify(ds)
+        assert levels["zmelt"] is None and "climatology" in caplog.text
+        # The value of the config is used if there is one
+        fixed = classify(ds, sl3d_meltlevel_fill=-2.0)
+        assert (levels["zmelt"] == -2).all()
+    # (without the edge of the domain, which has no class)
+    inner = (slice(5, -5), slice(5, -5))
+    assert np.isin(fixed[inner], (1, 2)).all() and (no_data[inner] == 3).all()

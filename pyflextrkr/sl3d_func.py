@@ -1,3 +1,4 @@
+import logging
 import numpy as np
 import math
 from scipy import ndimage
@@ -16,6 +17,7 @@ def run_sl3d(ds, config):
 
     Returns:
         data_dict: dictionary
+            (also the bool masks observed_comp and observed_lowlevel, which have no attributes and are not output variables)
             Dictionary containing output variables
     """
 
@@ -102,7 +104,13 @@ def run_sl3d(ds, config):
     noecho = observed & ~np.isfinite(reflArray) if noecho_fill is not None else None
 
     # Replace missing melting level height (default -2., consistent with IDL version)
-    meltinglevelheight[np.isnan(meltinglevelheight)] = sl3d_params(config)['sl3d_meltlevel_fill']
+    if np.isfinite(meltinglevelheight).any() or 'sl3d_meltlevel_fill' in config:
+        # Missing at some pixels (e.g., in winter): the whole column is below freezing, so the melting level is below the ground
+        meltinglevelheight[np.isnan(meltinglevelheight)] = sl3d_params(config)['sl3d_meltlevel_fill']
+    else:
+        # Missing everywhere: there are no data for this time, use the climatology by month and latitude (gridrad_sl3d)
+        logging.getLogger(__name__).warning(f"{Analysis_time}: no {meltlevel_varname} data, SL3D uses the climatology of the melting level")
+        meltinglevelheight = None
 
     # Get low-level reflectivity
     idx_low = np.argmin(np.abs(height - dbz_lowlevel_asl))
@@ -110,8 +118,8 @@ def run_sl3d(ds, config):
     # Optional: where the radar does not observe this level (e.g., it is below high terrain), take the next observed level above it, up
     # to this height [km] (default None: no filling). No echo at an observed level stays no echo
     fill_height = config.get('dbz_lowlevel_fill_height', None)
+    gap = ~observed[idx_low]
     if fill_height is not None:
-        gap = ~observed[idx_low]
         for k in range(idx_low + 1, nz):
             if height[k] > fill_height + 1e-6:
                 break
@@ -176,6 +184,10 @@ def run_sl3d(ds, config):
         'echotop40': echotop40,
         'echotop45': echotop45,
         'echotop50': echotop50,
+        # Pixels that the radar observes, with or without echo: the two reflectivity fields are missing both without echo and without
+        # radar data. Used by the PF step (idclouds_tbpf.linkpf_field), not written to the files
+        'observed_lowlevel': ~gap,
+        'observed_comp': observed.any(axis=0),
     }
     # Variable attributes
     attrs_dict = {
@@ -257,7 +269,7 @@ def sl3d_params(config):
         'sl3d_anvil_height': 5.0,             # no echo from sl3d_lowlevel_height to this height: anvil
         'sl3d_peakedness_maxheight': 9.0,     # top of the layer for peakedness
         'sl3d_aml_offset': 1.0,               # distance above the melting level where "above melting level" starts
-        'sl3d_meltlevel_fill': -2.0,          # melting level where it is missing (as in the IDL version)
+        'sl3d_meltlevel_fill': -2.0,          # melting level where it is missing (as in the IDL version); without any data: see run_sl3d
         # --- Reflectivity thresholds ---
         'ReflThresh_lowlevel_gap': 20.,       # [dBZ] minimum reflectivity to fill low-level coverage gaps
         'strat_EchoThresh_3km': 20.,          # [dBZ] stratiform rain at sl3d_lowlevel_height

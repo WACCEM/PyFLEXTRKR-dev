@@ -15,6 +15,30 @@ from pyflextrkr.ftfunctions import sort_renumber, sort_renumber2vars, link_pf_tb
 from pyflextrkr.sl3d_func import run_sl3d
 from pyflextrkr.ft_utilities import get_timestamp_from_filename_single, get_pixel_area
 
+def linkpf_field(values, observed=None):
+    """
+    The field that is smoothed to find the precipitation features (PF) that join clouds, from a variable of SL3D.
+
+    The smoothing leaves out missing pixels: their neighbors are averaged over the rest of the window. That is right where there are no
+    radar data, but not in clear air, where it would make the echo at the edge of a PF stronger than it is. So clear air is 0.
+
+    Args:
+        values: np.array [y, x]
+            Reflectivity [dBZ] or another variable, NaN without echo and without data. It is not changed.
+        observed: bool np.array [y, x] (default: None = not known, the missing pixels stay missing)
+            Pixels that the radar observes, with or without echo.
+
+    Returns:
+        field: np.array [y, x]
+            The values, 0 where they are 0 or less and in clear air, NaN without data.
+    """
+    field = np.copy(values)
+    field[field <= 0] = 0
+    if observed is not None:
+        field[np.isnan(field) & observed] = 0
+    return field
+
+
 def fill_missing_median(field, size, chunk=200000):
     """
     Fill the missing pixels of a 2D field with the median of the valid pixels in a window around them.
@@ -403,14 +427,16 @@ def idclouds_tbpf(
                                 # (one time: that of the Tb)
                                 rawdata_tt = rawdata.isel({time_dimname: tt}) if time_dimname in rawdata.dims else rawdata
                                 sl3d_dict, sl3d_attrs = run_sl3d(rawdata_tt, config)
-                                # Set linkpf variable (a copy: the values <= 0 are replaced below and the output must keep them)
-                                pcp_linkpf = np.copy(sl3d_dict[linkpf_varname])
+                                # The pixels that the radar observes (not output variables)
+                                observed = {"reflectivity_comp": sl3d_dict.pop("observed_comp"),
+                                            "reflectivity_lowlevel": sl3d_dict.pop("observed_lowlevel")}
+                                # Set linkpf variable: observed pixels without echo are 0, as those below 0 dBZ
+                                pcp_linkpf = linkpf_field(sl3d_dict[linkpf_varname], observed.get(linkpf_varname))
                             else:
                                 # Use precipitation as linkpf variable
                                 pcp_linkpf = pcp                          
-
-                            # Replace values <=0 with 0 before smoothing
-                            pcp_linkpf[pcp_linkpf <= 0] = 0
+                                # Replace values <=0 with 0 before smoothing
+                                pcp_linkpf[pcp_linkpf <= 0] = 0
 
                             # Check piriodic boundary conditions
                             if pbc_direction != 'none':
