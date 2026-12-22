@@ -29,7 +29,10 @@ The rule is that of the radar MCS tracking (`identifymcs_radar`), with the same 
 1. **Candidate**: a track shorter than 6 hours that is not an MCS and merges into, or splits from, another track.
 2. **Main track**: the track that it merges into or splits from. If that one is itself a candidate, the link is followed to the first track that is not.
 3. **Folded** only if every hour of the candidate is also an hour of the main track. Its clouds then belong to the main track.
-4. **Otherwise it stays a track of its own**, with all its hours. Nothing is cut off and no hour is lost.
+4. **A second choice**: a candidate that merges into one track and splits from another is tested with the one it merges into first, then with the one it splits from.
+5. **Otherwise it stays a track of its own**, with all its hours. Nothing is cut off and no hour is lost.
+
+In a chain (A merges into B, B into C) the track closest to the main track is decided first. If B does not live within C, B stays a track, and A is then tested with B.
 
 Example: a track splits from a 6-hour IDC after 3 hours and lives 5 hours. The IDC ends 2 hours before it, so it stays a track of 5 hours. IDL folds the 3 hours in common and keeps the last 2 hours as a track.
 

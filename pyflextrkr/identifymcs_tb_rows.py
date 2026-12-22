@@ -41,7 +41,7 @@ import time
 import numpy as np
 
 from pyflextrkr.ft_utilities import get_calendar, time_steps
-from pyflextrkr.identifymcs_radar import find_mergesplit_parents
+from pyflextrkr.identifymcs_radar import find_mergesplit_parents, split_fallback_parents
 from pyflextrkr.identifymcs_rows import dense_width, release_noncoexisting_fragments_flat
 from pyflextrkr.rowstats import FRAGMENT_KINDS, TableBuilder, gather_index, load_sparse_entries, write_rows
 from pyflextrkr.smooth_trajectory import smooth_trajectory
@@ -168,7 +168,8 @@ def fold_tb_fragments(merge_link, split_link, lifetime_hr, is_mcs, is_idc, mcs_d
 
     A candidate is a track that is not an MCS, merges into (or else splits from) an MCS or IDC track, and lives shorter than the duration
     for the type of that track. The link is followed over other candidates to the first track that is not one, the main track. The candidate
-    is folded only if all of its times are times of the main track. Otherwise it stays a track of its own with all its times.
+    is folded only if all of its times are times of the main track. If it does not live within the track it merges into, the track it
+    splits from is tried. Otherwise it stays a track of its own with all its times (identifymcs_radar.fold_coexisting_fragments).
 
     Args:
         merge_link, split_link: arrays [ntracks]
@@ -199,9 +200,10 @@ def fold_tb_fragments(merge_link, split_link, lifetime_hr, is_mcs, is_idc, mcs_d
         mcs_at_link, idc_at_link = (np.concatenate([[False], kind])[number] for kind in (is_mcs, is_idc))
         links.append(np.where(mcs_at_link | idc_at_link, number, 0))
         durations.append(np.where(mcs_at_link, mcs_hours, idc_hours))
-    # The candidates, then only those that live completely within their main track
+    # The candidates, then only those that live completely within their main track (or else within the one they split from)
     parent, link_type, is_candidate = find_mergesplit_parents(lifetime_hr, links[0], links[1], is_mcs, durations[0], durations[1])
-    _, link_type, root, is_folded, n_released = release_noncoexisting_fragments_flat(parent, link_type, is_candidate, basetime, offsets)
+    _, link_type, root, is_folded, n_released = release_noncoexisting_fragments_flat(
+        parent, link_type, is_candidate, basetime, offsets, split_fallback_parents(lifetime_hr, links[1], is_mcs, durations[1]))
     folded = [np.flatnonzero(is_folded & (link_type == kind)) for kind in FRAGMENT_KINDS]
     return (folded[0], root[folded[0]]), (folded[1], root[folded[1]]), n_released
 
