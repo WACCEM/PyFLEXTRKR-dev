@@ -9,7 +9,7 @@ row tables as input (the output of matchtbpf_rows) and as output. The definition
     mcsmip   the definition of robustmcspf_saag.define_robust_mcs_pf   (mcs_min_rainvol_thresh, heavy_rainrate_thresh, ...)
     radar    the definition of robustmcs_radar.define_robust_mcs_radar, for feature_type tb_pf_radar3d: the largest PF has a major axis of
              at least mcs_pf_majoraxis_thresh and convective echo of 45 dBZ or more for longer than mcs_pf_durationthresh (Feng et al. 2019).
-             The life cycle stages of the dense step are not calculated.
+             The MCS are staged into lifecycle stages (Feng et al. 2019, pyflextrkr/mcs_lifecycle.py): see radar_lifecycle.
 
 With track_idc: True (definition radar) the tables also hold isolated deep convection (IDC, track_type 2 of identifymcs_tb_rows): a
 track with a convective core and a PF at the same time for at least idc_pf_durationthresh hours (idc_periods). An MCS from Tb that fails the
@@ -32,11 +32,16 @@ import warnings
 
 import numpy as np
 
-from pyflextrkr.identifymcs_radar import number_mcs_tracks
+from pyflextrkr.identifymcs_radar import mcs_params_from_config, number_mcs_tracks
 from pyflextrkr.identifymcs_tb_rows import TRACK_TYPE_IDC, TRACK_TYPE_MCS
+from pyflextrkr.mcs_lifecycle import (_time_axis, classify_lifecycle, effective_constants_text, lifecycle_global_attrs, lifecycle_method,
+                                      lifecycle_tracks, lifecycle_variable_attrs, mature_segments, n_lifecycle_stages, upscale_growth)
 from pyflextrkr.rowstats import TableBuilder, gather_index, read_tables, subset_tracks, write_rows
 
 DEFINITIONS = ("feng21", "mcsmip", "radar")
+# Inputs of the lifecycle staging of the radar definition (Feng et al. 2019): the line is the major axis of the largest convective core,
+# the convective and stratiform areas are summed over the PFs of the cold cloud shield (with its merging and splitting clouds)
+LIFECYCLE_INPUTS = "line: pf_coremajoraxis__0; convective area: sum of pf_ccarea; stratiform area: sum of pf_sfarea"
 
 
 def feng21_mcs_periods(pf_majoraxis, pf_area, pf_rainrate, pf_skewness, volrain_all, volrain_heavy, time_res, params):
@@ -207,6 +212,89 @@ def idc_periods(core_area, pf_area, offsets, time_res, params):
     ntimes = total[offsets[1:]] - total[offsets[:-1]]
     is_idc = (ntimes > 0) & (ntimes * time_res >= params["idc_pf_durationthresh"])
     return status & np.repeat(is_idc, np.diff(offsets)), is_idc
+
+
+def lifecycle_params(config):
+    """
+    The lifecycle settings of the radar definition: those of identifymcs_radar.mcs_params_from_config (keys mcs_lifecycle_*, defaults:
+    method single, line threshold 100 km, gap 1 h, smoothing 0.5 h, stratiform floor median, every MCS staged), with the line series fixed to
+    the major axis of the largest convective core (the Tb + radar statistics have no sum of cell diameters) and no track_class selection.
+
+    Args:
+        config: dictionary
+            Config (the optional mcs_lifecycle_* and mcs_upscale_min_mature_hour keys).
+
+    Returns:
+        params: dictionary
+            The parameters of mcs_lifecycle.classify_lifecycle.
+    """
+    params = mcs_params_from_config(config)
+    params.update(mcs_lifecycle_line_method="conv_majoraxis", mcs_lifecycle_classes=None)
+    return params
+
+
+def radar_lifecycle(conv_area, line, strat_area, basetime, offsets, stage_track, time_res, params, fillval):
+    """
+    Lifecycle stages of the tracks (mcs_lifecycle.classify_lifecycle, one track at a time), for the radar definition.
+
+    Args:
+        conv_area, line, strat_area: float arrays [nentries]
+            Convective area [km^2], line length [km] (major axis of the largest convective core) and stratiform area [km^2] of every
+            entry (flat, track after track; NaN counts as 0).
+        basetime: float array [nentries]
+            Time of every entry [seconds since 1970-01-01].
+        offsets: int array [ntracks + 1]
+            Start of every track in the flat arrays plus the end of the last.
+        stage_track: bool array [ntracks]
+            The tracks that can be staged (the MCS); those shorter than mcs_lifecycle_thresh are not staged.
+        time_res: float
+            Hours per time step.
+        params: dictionary
+            From lifecycle_params.
+        fillval: int
+            Value of the tracks and entries that are not staged (the time variables get NaN).
+
+    Returns:
+        entry_vars: dictionary {name: array [nentries]}
+            lifecycle_stage, lifecycle_cycle.
+        track_vars: dictionary {name: array [ntracks] or [ntracks, nstages]}
+            lifecycle_index, lifecycle_ncycles, lifecycle_complete_flag, lifecycle_evaluated and, for the single method,
+            lifecycle_nmature, lifecycle_erratic_flag, lifecycle_upscale_flag, lifecycle_time_to_{genesis,mature,redeveloping}_hr.
+    """
+    ntracks, nentries = len(offsets) - 1, int(offsets[-1])
+    single = lifecycle_method(params) == "single"
+    entry_vars = {name: np.full(nentries, fillval, dtype=np.int16) for name in ("lifecycle_stage", "lifecycle_cycle")}
+    track_vars = {"lifecycle_index": np.full((ntracks, n_lifecycle_stages(params)), fillval, dtype=np.int64),
+                  "lifecycle_ncycles": np.full(ntracks, fillval, dtype=np.int32),
+                  "lifecycle_complete_flag": np.full(ntracks, fillval, dtype=np.int16),
+                  "lifecycle_evaluated": np.zeros(ntracks, dtype=np.int16)}
+    if single:
+        track_vars.update(lifecycle_nmature=np.full(ntracks, fillval, dtype=np.int32), lifecycle_erratic_flag=np.full(ntracks, fillval, dtype=np.int16),
+                          lifecycle_upscale_flag=np.full(ntracks, fillval, dtype=np.int16))
+        track_vars.update({f"lifecycle_time_to_{name}_hr": np.full(ntracks, np.nan, dtype=np.float32)
+                           for name in ("genesis", "mature", "redeveloping")})
+    # Loop over the tracks to stage (lifetime of at least mcs_lifecycle_thresh)
+    for nt in lifecycle_tracks(np.diff(offsets) * time_res, None, params, np.asarray(stage_track, dtype=bool)):
+        sl = slice(offsets[nt], offsets[nt + 1])
+        if sl.stop <= sl.start:
+            continue
+        # The real times of the samples [hours from the first], so that a missing hour is a gap
+        time_hours = _time_axis((basetime[sl] - basetime[sl.start]) / 3600.0, sl.stop - sl.start, time_res)
+        stage, cycle, index, ncycles, complete = classify_lifecycle(conv_area[sl], line[sl], strat_area[sl], time_res, params,
+                                                                    time_hours=time_hours)
+        entry_vars["lifecycle_stage"][sl], entry_vars["lifecycle_cycle"][sl] = stage, cycle
+        track_vars["lifecycle_index"][nt, :] = index
+        track_vars["lifecycle_ncycles"][nt], track_vars["lifecycle_complete_flag"][nt] = ncycles, int(complete)
+        track_vars["lifecycle_evaluated"][nt] = 1
+        # The single method: mature segments and the natural upscale growth
+        if single:
+            track_vars["lifecycle_nmature"][nt] = mature_segments(stage)
+            track_vars["lifecycle_erratic_flag"][nt] = int(track_vars["lifecycle_nmature"][nt] >= 2)
+            upscale, *times = upscale_growth(stage, time_hours, params["mcs_upscale_min_mature_hour"])
+            track_vars["lifecycle_upscale_flag"][nt] = upscale
+            for name, value in zip(("genesis", "mature", "redeveloping"), times):
+                track_vars[f"lifecycle_time_to_{name}_hr"][nt] = value
+    return entry_vars, track_vars
 
 
 def robustmcs_params(config):
@@ -386,6 +474,31 @@ def define_robust_mcs_pf_rows(config):
         builder.global_attrs.update({k: params[k] for k in ("idc_core_area_thresh", "idc_pf_area_thresh", "idc_pf_durationthresh")})
     if definition == "radar":
         builder.global_attrs["robustmcs_definition"] = "radar: PF major axis and convective 45-dBZ echo"
+        # Lifecycle stages of the MCS (with track_idc not of the IDC)
+        lc_params = lifecycle_params(config)
+        logger.info(effective_constants_text(lc_params, time_res) + f"; {LIFECYCLE_INPUTS}")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", category=RuntimeWarning)
+            conv_area = np.nansum(pf_columns("pf_ccarea")[index], axis=1)
+            strat_area = np.nansum(pf_columns("pf_sfarea")[index], axis=1)
+        stage_track = (track_type[trackid_mcs] == TRACK_TYPE_MCS) if track_idc else np.ones(nmcs, dtype=bool)
+        entry_vars, track_vars = radar_lifecycle(conv_area, np.asarray(entries["pf_coremajoraxis__0"])[index], strat_area,
+                                                 np.asarray(entries["base_time"], dtype=np.float64)[index], sub_offsets, stage_track,
+                                                 time_res, lc_params, fillval)
+        logger.info(f"Lifecycle staged for {int(track_vars['lifecycle_evaluated'].sum())} MCS, complete (genesis, mature and decay): "
+                    f"{int((track_vars['lifecycle_complete_flag'] == 1).sum())}")
+        # The attributes of the radar_feature workflow, with the inputs of this one
+        lc_attrs, _ = lifecycle_variable_attrs(lc_params, fillval)
+        comment = f"Classified by mcs_lifecycle.classify_lifecycle from the PF statistics ({LIFECYCLE_INPUTS})"
+        for name, values in entry_vars.items():
+            builder.add_entry_var(name, values, dict(lc_attrs[name], comments=comment), fill=fillval)
+        for name, values in track_vars.items():
+            if name == "lifecycle_index":
+                builder.add_track2d_var(name, values, "lifestages", dict(lc_attrs[name], comments=comment))
+            else:
+                builder.add_track_var(name, values, dict(lc_attrs[name], comments=comment))
+        builder.global_attrs.update(lifecycle_global_attrs(lc_params, time_res))
+        builder.global_attrs["mcs_lifecycle_inputs"] = LIFECYCLE_INPUTS
     elif definition == "feng21":
         builder.global_attrs.update({k: params[k] for k in ("coefs_pf_area", "coefs_pf_rr", "coefs_pf_skew", "coefs_pf_heavyratio")})
     else:

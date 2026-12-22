@@ -715,6 +715,8 @@ def _check_robustmcs(config, strict):
     if names is None:
         return False, message
     needed = ("pf_mcsstatus", "pf_lifetime", "track_duration") + (("track_type", "idc_source", "mcs_number") if config.get("track_idc", False) else ())
+    # (the row tables of the radar definition have the lifecycle stages; the dense step writes them too)
+    needed += ("lifecycle_stage",) if config.get("robustmcs_definition") == "radar" else ()
     missing = [v for v in needed if v not in names]
     return (not missing and ntracks > 0), (f"variables {missing} are missing" if missing else f"{ntracks} robust MCS tracks")
 

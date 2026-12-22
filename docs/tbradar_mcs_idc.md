@@ -7,9 +7,9 @@ PyFLEXTRKR tracks mesoscale convective systems (MCS) and isolated deep convectio
 python runscripts/run_mcs_tbpf_unified.py config.yml     # start from config/config_mcs_idc_mrms_example.yml
 ```
 
-For a year or more, [run a campaign](#many-months-a-campaign): by default one job per year, on one node.
+For a year or more, [run a campaign](#many-months-a-campaign) with `--layout single`: one job per year, on one node.
 
-Contents: [Method](#method) - [Input data](#input-data) - [Config parameters](#config-parameters) - [Many months](#many-months-a-campaign) - [Output](#output) - [Differences from the IDL version](#differences-from-the-idl-version) - [Test with the IDL settings](#test-with-the-idl-settings) - [Discrepancies and errors in the IDL version](#discrepancies-and-errors-in-the-idl-version) - [Performance](#performance)
+Contents: [Method](#method) - [Input data](#input-data) - [Config parameters](#config-parameters) - [Many months](#many-months-a-campaign) - [Output](#output) - [Lifecycle stages](#lifecycle-stages) - [Differences from the IDL version](#differences-from-the-idl-version) - [Test with the IDL settings](#test-with-the-idl-settings) - [Discrepancies and errors in the IDL version](#discrepancies-and-errors-in-the-idl-version) - [Performance](#performance)
 
 ## Method
 
@@ -19,7 +19,8 @@ Contents: [Method](#method) - [Input data](#input-data) - [Config parameters](#c
 4. **MCS candidates**: tracks with a large CCS for several hours. Short tracks that merge into them or split from them are folded in, if they live completely within the MCS. The same is done for the other tracks ([rule](#merging-and-splitting-tracks)).
 5. **PF statistics** under the CCS: size, rain, and the convective features and their echo tops.
 6. **MCS or IDC**: a candidate that passes the radar test is an MCS. Every other track that has convection and rain at the same time is an IDC.
-7. **Outputs**: the track statistics (row tables and a dense netCDF file), pixel-level maps with the track numbers, the movement, and monthly maps.
+7. **Lifecycle stages** of every MCS, hour by hour: cloud only, unorganized convection, genesis, mature, decay and redeveloping ([rules](#lifecycle-stages)).
+8. **Outputs**: the track statistics (row tables and a dense netCDF file), pixel-level maps with the track numbers, the movement, and monthly maps.
 
 ### Merging and splitting tracks
 
@@ -100,7 +101,7 @@ input_sources:
 | `input_fill_missing` | `True`: a variable other than the Tb and the reflectivity that a file lacks is missing at that time. Every case is logged and recorded in the attribute `missing_sources`. A name that is in none of the files stops the run |
 | `pass_varname` | Other 2D variables to copy to the pixel-level files: `{input name: output name}` |
 
-**No echo is not missing coverage.** A radar file can have a flag for "observed, no echo" (-99 in MRMS) and another for "not observed". List the no-echo flags in `reflectivity_noecho_values`. The flag may be -9999, as in the regridded GridRad files. If you regrid the reflectivity yourself, do it in linear units with no echo as zero, and not in dBZ with the flag as a number ([why](#no-echo--99-dbz-in-sl3d)).
+**No echo is not missing coverage.** A radar file can have a flag for "observed, no echo" (-99 in the combined MRMS files, -9999 in the separate MRMS and GridRad files) and another for "not observed" (NaN). List the no-echo flags in `reflectivity_noecho_values`. The flag may be -9999, as in the regridded GridRad files. If you regrid the reflectivity yourself, do it in linear units with no echo as zero, and not in dBZ with the flag as a number ([why](#no-echo--99-dbz-in-sl3d)).
 
 ## Config parameters
 
@@ -137,6 +138,8 @@ input_sources:
 | `mcs_tb_area_thresh`, `mcs_tb_duration_thresh` | 60000, 6 | CCS area [km²], and for at least this long [h] |
 | `mcs_pf_majoraxis_thresh`, `mcs_pf_durationthresh` | 100, 5 | PF major axis [km] with convective 45-dBZ echo, for **more than** this long [h] |
 | `mcs_tb_merge_duration`, `mcs_tb_split_duration` | 6, 6 | Tracks shorter than this [h] that merge into / split from an MCS are folded into it, if they live completely within it |
+| `mcs_lifecycle_thresh`, `mcs_lifecycle_line_thresh` | 0, 100 | [Lifecycle stages](#lifecycle-stages): the MCS that live at least this long [h] are staged (0: all); a convective line is a convective core at least this long [km] |
+| `mcs_lifecycle_gap_hour`, `mcs_lifecycle_smooth_hour`, `mcs_lifecycle_sf_stat` | 1, 0.5, median | Longer interruptions end a mature stage [h]; running median of the inputs [h] (hourly: no smoothing); the stratiform floor of the mature stage |
 
 ### IDC
 
@@ -164,16 +167,16 @@ Two defaults differ from earlier PyFLEXTRKR versions and affect other configs wi
 
 ## Many months: a campaign
 
-`config/generate_tbpf_mcstracking_scripts.py` writes and submits the jobs, as for the [Tb+PF workflow](tbpf_campaign_quickstart.md), with the template `config/config_mcs_idc_mrms_template.yml`. By default every year is **one job of all the steps on one node** (`--layout single`):
+`config/generate_tbpf_mcstracking_scripts.py` writes and submits the jobs, as for the [Tb+PF workflow](tbpf_campaign_quickstart.md), with the template `config/config_mcs_idc_mrms_template.yml`. For this workflow we recommend `--layout single`: every year is **one job of all the steps on one node**. The generator's default is `--layout split` (below), which is much faster for the global Tb+PF tracking:
 
 ```bash
 python config/generate_tbpf_mcstracking_scripts.py -s 2021-01 -e 2025-12 -c config/config_mcs_idc_mrms_template.yml \
     -o /path/campaign_2021_2025 --input-dir /path/MergedIR_MRMS_combined --root-path /path/tracking \
-    --account ACCOUNT --stats-time 03:00:00 --submit
+    --account ACCOUNT --layout single --stats-time 03:00:00 --submit
 ```
 
-- **One job per year** (`--chunk-months 12`, the default): all the steps from `idfeature` to the dense netCDF file and the monthly maps, in the job `all<YYYY01>_<YYYY12>`. A year of MRMS takes 69-88 minutes and 1.2-1.5 node-hours; the years are independent and run at the same time. This is the recommended layout ([performance](#performance)).
-- **`--layout split`**: one track job for each month (`idfeature`, `tracksingle`, `gettracks`), all at the same time, then one statistics job, which starts only after all the track jobs have finished without an error. It stitches the months, so that a storm that crosses the end of a month stays one track, and runs the other steps. It is 2.5 times faster, but costs 40 % more node-hours and has 13 jobs that wait in the queue (`--track-time 00:45:00 --stats-time 01:30:00 --stats-nodes 2` for a year).
+- **`--layout single`, one job per year** (`--chunk-months 12`, the default): all the steps from `idfeature` to the dense netCDF file and the monthly maps, in the job `all<YYYY01>_<YYYY12>`. A year of MRMS takes 69-88 minutes and 1.2-1.5 node-hours; the years are independent and run at the same time. This is the recommended layout ([performance](#performance)).
+- **`--layout split`** (the default of the generator): one track job for each month (`idfeature`, `tracksingle`, `gettracks`), all at the same time, then one statistics job, which starts only after all the track jobs have finished without an error. It stitches the months, so that a storm that crosses the end of a month stays one track, and runs the other steps. It is 2.5 times faster, but costs 40 % more node-hours and has 13 jobs that wait in the queue (`--track-time 00:45:00 --stats-time 01:30:00 --stats-nodes 2` for a year).
 - **The dense netCDF file and the monthly maps** are the last steps of the job (of the statistics job with `--layout split`). `run_dense_netcdf: False` or `run_monthly_stats: False` in the template leaves them out.
 
 Without `--submit` the files are only written. The template has the same parameters as the example config.
@@ -210,6 +213,7 @@ python config/generate_mcs_idc_year_jobs.py --sources mrms --years 2021-2026 --r
 |---|---|
 | `track_type` | 1 MCS, 2 IDC |
 | `idc_source` | 0 MCS; 1 IDC from its Tb; 2 large and long-lived in Tb, but it fails the radar test of the MCS. Leave out 2 to keep only small or short storms |
+| `lifecycle_stage`, `lifecycle_cycle` (per hour) and `lifecycle_*` (per track) | Lifecycle stages of the MCS, fill for IDC ([Lifecycle stages](#lifecycle-stages)) |
 | `mcs_number` | The sequential number of the MCS tracks of the file: 1, 2, 3, ... in the order of the tracks, 0 for IDC. The same as in the radar MCS tracking. The pixel-level files have it as a map on the mask of every MCS (`mapfeature_mcs_number_varname`) |
 
 ### Monthly maps
@@ -225,6 +229,82 @@ python config/generate_mcs_idc_year_jobs.py --sources mrms --years 2021-2026 --r
 - **Speed**: the mean over the hours that have a speed (`speed_count`).
 - **Months**: a track that lives in two months counts in both.
 
+## Lifecycle stages
+
+The robust step stages every MCS hour by hour, with the rules of [Feng et al. (2019)](https://doi.org/10.1175/JCLI-D-19-0137.1) and the same code as the radar MCS tracking (`pyflextrkr/mcs_lifecycle.py`, single method). IDC are not staged.
+
+| Stage | Value | Rule |
+|---|---|---|
+| Cloud only | 1 | A cold cloud shield without convection (no convective area in its PFs) |
+| Unorganized | 2 | Convection, but no convective line |
+| Genesis | 3 | The first hour with a convective line: a convective core at least `mcs_lifecycle_line_thresh` (100 km) long. Once per track |
+| Mature | 4 | A convective line and a stratiform area at least the median of the track (`mcs_lifecycle_sf_stat`), from the first to the last such hour. Interruptions up to `mcs_lifecycle_gap_hour` (1 h) are bridged |
+| Decay | 5 | After a mature stage |
+| Redeveloping | 6 | A convective line again after genesis, before a (new) mature stage |
+
+**Inputs** (from the PF statistics, which include the merging and splitting clouds that are folded into the MCS):
+
+- Convective line: `pf_coremajoraxis__0`, the major axis of the largest convective core of the cloud shield.
+- Convective area: the sum of `pf_ccarea` over the PFs.
+- Stratiform area: the sum of `pf_sfarea` over the PFs.
+
+**Variables.** Per hour: `lifecycle_stage`, and `lifecycle_cycle`: 0 before genesis, 1 from genesis, and 1 more at the start of every later mature stage. Per track:
+
+- `lifecycle_index`: the first hour of each stage.
+- `lifecycle_ncycles` and `lifecycle_nmature`: the number of mature stages.
+- `lifecycle_complete_flag`: genesis, mature and decay, in this order.
+- `lifecycle_upscale_flag`: upscale growth, bits 1 to 16, as in the radar MCS tracking. 15 means it starts unorganized, has genesis and a mature stage, and the mature stage starts at least 1 h after the start.
+- `lifecycle_time_to_genesis_hr`, `lifecycle_time_to_mature_hr`, `lifecycle_time_to_redeveloping_hr`.
+
+The attributes of the variables and the global attributes (`mcs_lifecycle_*`) give the rules and the settings.
+
+**2002-2026 (36 runs, 13,624 MCS):**
+
+- All MCS are staged; 89.6 % have a complete lifecycle.
+- 74.8 % grow upscale (`lifecycle_upscale_flag & 15 == 15`).
+- Mature stages per MCS: one 86.5 %, none 8.3 %, two or more 5.2 %.
+
+**Things to know:**
+
+- An MCS whose largest convective core never reaches 100 km has no genesis and no mature stage (8.3 %). It is still an MCS by the radar test of the cloud shield.
+- An hour without convective area is stage 1, also after genesis.
+- With hourly data there is no smoothing (`mcs_lifecycle_smooth_hour: 0.5` is one sample).
+
+**Example: MCS 120, GridRad v3, 14-16 May 2008.** It starts unorganized; genesis after 4 h, when the largest core reaches 100 km; mature after 9 h, when the stratiform area also reaches the median of the track; decay after 23 h. A merging cloud joins it at 20 h (circle in (b) and (e)).
+
+![Lifecycle stages of an MCS: reflectivity snapshots and the time series of the staging inputs](https://github.com/FlexTRKR/PyFLEXTRKR/releases/download/docs-assets/tbradar_mcs_idc_lifecycle_example.png)
+
+The panels:
+
+- (a) Composite reflectivity of the MCS at 8 equal time steps (every 4 h), only inside its cloud mask, with its convective radar features (SL3D convective updraft and convection) outlined. The dots on the path are the centers of the cold cloud shield, colored by stage. The snapshots fade by stage (`--fade stage`): the mature hours are opaque and drawn on top (12, 16 and 20 h), genesis is at 35 % opacity (4 and 8 h), decay at 30 % (24 and 28 h) and unorganized at 15 % (0 h). The faint echo in the southwest is the young, unorganized MCS; the faint echo in the northeast is its decay.
+- (b) Stratiform and convective areas, with the stratiform floor of the mature stage.
+- (c) The major axis of the largest convective core and of the largest PF, with the 100 km line.
+- (d) Echo-top heights of the convection.
+- (e) The cold cloud shield area, with and without the folded merging and splitting clouds.
+
+The shading gives the stage, and the pink bar the hours that pass the radar test of an MCS. Circles mark major merges and crosses major splits: the change of the total area is in the top 5 % of the track, and the area of the merging or splitting clouds rises by at least 10,000 km².
+
+**A catalog** of random MCS (ideal, multiple mature stages, long-lived, short-lived):
+
+```bash
+python visualization/select_tbradar_mcs_lifecycle_tracks.py --configs "config_*.yml" --ntracks 5 --out selection.csv
+python visualization/plot_tbradar_mcs_lifecycle.py --selection selection.csv --outdir catalog --workers 16
+python visualization/plot_tbradar_mcs_lifecycle.py --config config.yml --mcs 120 --fade stage --dbz-min 0    # one MCS, by mcs_number (or --tracks); the example above
+```
+
+`--fade` sets how the reflectivity snapshots of panel (a) fade, so that some hours stand out:
+
+| `--fade` | Opacity of a snapshot |
+|---|---|
+| `peak` (default) | A Gaussian in time around the hour of the largest convective area (standard deviation 30 % of the lifetime), from 0.35 to 0.95 |
+| `mature` | A Gaussian around the middle of the mature stage (standard deviation half its length), from 0.08 to 1 |
+| `plateau` | 1 through the mature stage; outside it a Gaussian fall-off from its nearest end (standard deviation 12 % of the lifetime), down to 0.08 |
+| `stage` | Fixed by stage: mature 1, genesis and redeveloping 0.35, decay 0.3, unorganized 0.15, cloud only 0.1 |
+
+The most opaque snapshots are drawn on top. An MCS without a mature stage fades as with `peak`. `--dbz-min` is the lowest reflectivity drawn (default 10 dBZ).
+
+Ideal: a complete lifecycle with each stage once (cloud only and unorganized at most once, then genesis, mature and decay). Long and short: the top 10 % and bottom 25 % of the lifetimes. The 20 tracks of 2002-2026 took 42 s with 4 workers.
+
 ## Differences from the IDL version
 
 The PyFLEXTRKR numbers are from a run of 2021 without `sl3d_noecho_fill` and without folding into IDC, and with the older folding rule (direct links to an MCS, hours outside its life not used).
@@ -235,7 +315,7 @@ All numbers are for 2021 with the same input, unless noted. The two agree closel
 |---|---|---|---|---|
 | Pixel area | 16 km² everywhere | True area, 10.5-14.8 km² | A pixel at 48N covers 26 % less than one at 25N | Smaller areas: the median largest CCS of an MCS is 243,000 against 275,000 km² |
 | CCS duration of an MCS | More than 6 h (7 hourly times) | At least 6 h | Consistent with the other PyFLEXTRKR workflows. 7 gives the rule of Li et al. (2021) | 32 of the 54 MCS that only PyFLEXTRKR has |
-| No echo (-99) in SL3D | A reflectivity of -99 dBZ | Missing data | [See below](#no-echo--99-dbz-in-sl3d) | 2.2 times as many convective pixels in IDL (1-3 July), more IDC, mostly in the cold season |
+| No echo (-99) in SL3D | A reflectivity of -99 dBZ | No echo; 0 dBZ (the radar sensitivity) in the background of the peakedness test | [See below](#no-echo--99-dbz-in-sl3d) | 1.7 times as many convective pixels in IDL (1-10 July), 3.4 times in January (sample hours), more IDC, mostly in the cold season |
 | Echo below 0 dBZ | Used | Left out of the classification | Such echo is cloud, not convection | Fewer convective pixels without rain |
 | PF size | The rain area is widened by 1 pixel on every side before labeling ([where](#rules-in-the-idl-code)) | Not widened | The PF size then is the size of the rain area itself | Longer PFs in IDL: median largest major axis of an MCS 680 against 564 km |
 | Reflectivity that joins CCSs | 2 km; 3 km where 2 km is not observed | Composite (config) | As in the other PyFLEXTRKR radar configs; the 2-km level is below the terrain or the beam in the West | Small: on 1-3 July, 2 km gives 14 instead of 13 MCS and 2.6 % more IDC |
@@ -302,20 +382,45 @@ Li et al. (2021) ask for a CCS above 60,000 km² "for more than 6 continuous hou
 
 **What the paper does.** For GridRad, Li et al. (2021, section 2.1.2) regrid the reflectivity in linear units with no echo as zero, and set no echo to missing (NaN) before SL3D.
 
-**What the MRMS version does.** The value -99 stays in the data as a number. With -99 as a value, the PyFLEXTRKR code marks 97 % of the convective pixels of the IDL output on 1-3 July 2021; with -99 as missing data, 30 %. The IDL source of SL3D was not available, so this is inferred from its output. In the [test with all the IDL settings](#test-with-the-idl-settings), the two classes of convection and the precipitating stratiform agree at 98 % of the pixels (4 hours).
+**What the IDL MRMS version does.** The value -99 stays in the data as a number. With -99 as a value, the PyFLEXTRKR code marks 97 % of the convective pixels of the IDL output on 1-3 July 2021; with no echo left out, 30 %. The IDL source of SL3D was not available, so this is inferred from its output. In the [test with all the IDL settings](#test-with-the-idl-settings), the two classes of convection and the precipitating stratiform agree at 98 % of the pixels (4 hours).
 
-**Why it matters.** The peakedness test compares the reflectivity Z of a pixel with a *background*: the median of the 7 x 7 pixels within 12 km at the same height. A pixel stands out if Z - background is larger than the threshold of 4 to 10 dB. Near an echo edge, more than half of the 49 pixels have no echo. If they count as -99, the median itself is -99, and any echo seems to stand out by more than 100 dB.
+**What PyFLEXTRKR does.** The input has a flag for "observed, no echo" (-99 in the combined MRMS files; -9999 in the separate MRMS and GridRad files) and a missing value for "not observed" (NaN). In the SL3D classification:
 
-A real column at an echo edge (28.0N, 2 July 2021, 06 UTC) with 17 dBZ rain, which IDL calls convective:
+- No echo, and echo weaker than `sl3d_min_reflectivity` (0 dBZ), is no echo: no class, no echo depth, no echo top.
+- In the background of the peakedness test only, these pixels are 0 dBZ (`sl3d_noecho_fill: 0`): the radar sensitivity, as in the Steiner code of PyFLEXTRKR.
+- Pixels that the radar does not observe stay missing and are left out of the background.
 
-| Height | Z | No-echo pixels of 49 | Background, -99 counts | Excess | Background, -99 missing | Excess | Threshold |
-|---|---|---|---|---|---|---|---|
-| 1 km | 16.9 dBZ | 30 | -99.0 dBZ | **+115.9** | 18.5 dBZ | -1.6 | 9.2 |
-| 2 km | 17.2 dBZ | 27 | -99.0 dBZ | **+116.2** | 13.6 dBZ | +3.6 | 9.1 |
+**Why it matters.** The peakedness test compares the reflectivity Z of a pixel with a *background*: the median (in dBZ) of the 7 x 7 pixels within 12 km at the same height. A pixel stands out if Z - background is larger than the threshold of 4 to 10 dB, which is smaller for stronger echo. Near an echo edge, more than half of the 49 pixels have no echo, so their value sets the median.
 
-With missing data left out, the pixel is as strong as its surroundings and is stratiform. The error is limited by the 30 % rule: -99 also counts as echo depth, so a very shallow echo does not reach 30 % of the column. The result is a rim of false convective pixels around the echo, and 2.2 times as many convective pixels in total. This adds IDC, because one convective pixel with rain is enough for an IDC.
+A real column at an echo edge (28.0N 79.6W, 2 July 2021, 06 UTC, combined MRMS file) with 17 dBZ rain, which IDL calls convective. Of the 49 pixels of the box, 30 (1 km) and 27 (2 km) are -99, and 6 and 8 more are regridding mixtures below 0 dBZ:
 
-**The same problem in the regridded input.** The combined MRMS files that PyFLEXTRKR reads were interpolated bilinearly (attribute `regrid_method`) **with -99 as a number in dBZ**. Next to an echo edge this gives mixtures such as -44 or -86 dBZ: 15 % of the values other than -99 are below -35 dBZ in the hours that were tested. The reflectivity in the IDL output has the same kind of values. `sl3d_min_reflectivity: 0` removes them from the classification, but real echo at the edge is still too weak. Regridding as in the paper (linear units, no echo = 0) would avoid this. It has not been done.
+| Height | Z | -99 pixels of 49 | Threshold | -99 as a value (IDL): background, excess | 0 dBZ fill (PyFLEXTRKR): background, excess | No echo left out (`sl3d_noecho_fill: null`): background, excess |
+|---|---|---|---|---|---|---|
+| 1 km | 16.9 dBZ | 30 | 9.2 | -99.0 dBZ, **+115.9** | 0.0 dBZ, **+16.9** | 30.6 dBZ, -13.7 |
+| 2 km | 17.2 dBZ | 27 | 9.1 | -99.0 dBZ, **+116.2** | 0.0 dBZ, **+17.2** | 29.6 dBZ, -12.4 |
+
+- **-99 as a value:** any echo next to no echo stands out by more than 100 dB. -99 also counts as echo depth in the 30 % rule.
+- **0 dBZ fill:** the background is the radar sensitivity, so echo at an edge stands out if it is at least about 10 dB above it. This pixel is still convective. Weak edge echo (below about 10 dBZ) is not, and no echo never counts as echo depth.
+- **No echo left out:** the background is the median of the echo of at least 0 dBZ next to the pixel, and the pixel is stratiform.
+
+All three give a rim of convective pixels around the echo, of different width. Convective pixels of MRMS 2021 in sample hours (48 hours of 1-10 July, 50 hours of January; `sl3d_min_reflectivity: 0` in the first two rows):
+
+| | July: convective pixels | Share with rain > 1 mm/h | Convective share of the rain | January: convective pixels |
+|---|---|---|---|---|
+| No echo left out (`sl3d_noecho_fill: null`) | 335,111 | 62 % | 25.8 % | 48,801 |
+| 0 dBZ fill (`sl3d_noecho_fill: 0`, the default) | 931,486 (2.8 x) | 31 % | 31.8 % | 219,536 (4.5 x) |
+| -99 as a value (`sl3d_noecho_as_value: True`) | 1,593,343 (4.8 x) | 20 % | 33.7 % | 757,101 (15.5 x) |
+| IDL output | 1,564,880 (4.7 x) | 19 % | 32.8 % | 740,525 (15.2 x) |
+
+The IDL output has 1.7 times the convective pixels of the default in July and 3.4 times in January. The extra pixels are mostly without rain, and they add IDC, because one convective pixel with rain is enough for an IDC. The rim of the default comes from the median in dBZ: the mean of the linear reflectivity, as in the Steiner code, would give 0.72 times the convective pixels of the run without the fill (July) and 0.45 times (January). The median was kept.
+
+**The same problem in the regridded input.** The MRMS files were interpolated bilinearly **with -99 as a number in dBZ** (attribute `regrid_method` of the combined files). Next to an echo edge this gives mixtures such as -44 or -86 dBZ:
+
+- Combined files: 15 % of the values other than -99 are below -35 dBZ in the hours that were tested.
+- Separate MRMS files of the production runs (-99 replaced by -9999): the mixtures are still there, down to -98.9 dBZ. At 06 UTC on 2 July 2021, 11 % of the echo values are below -35 dBZ.
+- GridRad (regridded in linear units, Li et al. 2021): echo below 0 dBZ is rare (0.05-0.06 % of the values in one hour of v3.1 and one of v4.2), and none is below -60 dBZ.
+
+The reflectivity in the IDL output has the same kind of values. `sl3d_min_reflectivity: 0` makes them no echo (0 dBZ in the background), but real echo at the edge is still too weak. Regridding as in the paper (linear units, no echo = 0) would avoid this. It has not been done.
 
 ### Life cycle stages
 
@@ -338,7 +443,7 @@ This affects `lifecycle_stage`, `lifecycle_index` and `lifecycle_complete_flag`.
 - The mature stage starts at the *second* hour that meets its criteria (`idxsfarea[1:-1]`), and hours in between that do not meet them get no mature label.
 - There is no termination stage. Feng et al. (2019) end the MCS when its largest PF falls below 20 km; the comments in the code list five stages, but the code assigns four, and the last one is "dissipate".
 
-PyFLEXTRKR does not write life cycle stages for this workflow.
+PyFLEXTRKR stages the MCS with the rules of the radar MCS tracking instead ([Lifecycle stages](#lifecycle-stages)): genesis is the first hour with a convective line, the mature stage runs from the first to the last hour that meets its criteria, and every MCS is staged, whatever its lifetime.
 
 ### PF count of the monthly maps
 
@@ -350,7 +455,7 @@ Feng et al. (2019) smooth the 2-km reflectivity in linear units before the 28-dB
 
 ## Performance
 
-**Run a year as one job on one node** (the default of the [campaign generator](#many-months-a-campaign)). It is simpler (one job, one wait in the queue, no stitching of months), costs 28 % fewer node-hours than a split campaign, and tracks a year in 1.1-1.5 hours. The split campaign is 2.6 times faster in compute time, but it needs 13 jobs, and the time to the result is mostly the wait in the queue.
+**Run a year as one job on one node** (`--layout single` of the [campaign generator](#many-months-a-campaign); its default is `split`). It is simpler (one job, one wait in the queue, no stitching of months), costs 28 % fewer node-hours than a split campaign, and tracks a year in 1.1-1.5 hours. The split campaign is 2.6 times faster in compute time, but it needs 13 jobs, and the time to the result is mostly the wait in the queue.
 
 ![Node-hours of each step, split campaign against one job per year](https://github.com/FlexTRKR/PyFLEXTRKR/releases/download/docs-assets/perf_tbpf_mcs_idc_layouts_compare_steps.png)
 

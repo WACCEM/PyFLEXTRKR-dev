@@ -7,7 +7,7 @@ import xarray as xr
 
 from pyflextrkr.identifymcs_tb_rows import fold_tb_fragments, idc_candidates, tb_fragment_links
 from pyflextrkr.monthly_stats_driver import accumulate_files, add_results, stats_level, swath_maps
-from pyflextrkr.robustmcs_rows import define_robust_mcs_pf_rows, idc_periods, radar_mcs_periods
+from pyflextrkr.robustmcs_rows import define_robust_mcs_pf_rows, idc_periods, lifecycle_params, radar_lifecycle, radar_mcs_periods
 from pyflextrkr.rowstats import TableBuilder, read_tables
 from synthetic_tbpf import random_pf_stats_file, tb_config
 
@@ -88,9 +88,17 @@ def test_mcs_number(tmp_path):
     builder = TableBuilder.from_tables(tables)
     ntb, nentries = len(tables.duration), int(tables.offsets[-1])
     builder.add_track_var("track_type", np.where(np.arange(ntb) % 3 == 0, 2, 1).astype(np.int16), {"units": "unitless"})
+    # Convective and stratiform areas of the PFs (lifecycle staging): 50 km^2 in the largest PF
+    npf, pf_dim = tables.meta["vars_entry3d"]["pf_area"], tables.meta["dims_of"]["pf_area"][-1]
+    for name in ("pf_ccarea", "pf_sfarea"):
+        values = np.full((nentries, npf), np.nan, dtype=np.float32)
+        values[:, 0] = 50.0
+        builder.add_entry3d_var(name, values, pf_dim, {"units": "km^2"}, fill=np.nan)
     tables = builder.build()
     for name in ("pf_cc45area__0", "pf_corearea__0"):
         tables.entries[name] = np.full(nentries, 100.0, dtype=np.float32)
+    # Inputs of the lifecycle staging: a convective line of 150 km at every time
+    tables.entries["pf_coremajoraxis__0"] = np.full(nentries, 150.0, dtype=np.float32)
     with mock.patch("pyflextrkr.robustmcs_rows.read_tables", return_value=tables):
         out = read_tables(define_robust_mcs_pf_rows(config))
     number, kind, source = (np.asarray(out.tracks[k]) for k in ("mcs_number", "track_type", "idc_source"))
@@ -98,6 +106,31 @@ def test_mcs_number(tmp_path):
     assert (kind == 1).sum() > 1 and set(source.tolist()) == {0, 1, 2}
     assert number.dtype == np.int32 and (number[kind != 1] == 0).all()
     np.testing.assert_array_equal(number[kind == 1], np.arange(1, (kind == 1).sum() + 1))
+    # Every MCS is staged, no IDC; the stages of an IDC are the fill value
+    evaluated, stage = np.asarray(out.tracks["lifecycle_evaluated"]), np.asarray(out.entries["lifecycle_stage"])
+    np.testing.assert_array_equal(evaluated, (kind == 1).astype(np.int16))
+    idc_entries = np.repeat(kind != 1, out.duration)
+    assert (stage[idc_entries] < 0).all() and np.isin(stage[~idc_entries], [3, 4, 5, 6]).all()
+
+
+def test_radar_lifecycle_of_an_hourly_mcs():
+    """A made-up hourly MCS: cloud, unorganized cores, a line, a stratiform region, decay; and a track that is not staged."""
+    params = lifecycle_params({})
+    # Track 1: 10 hours; track 2 (not an MCS): 3 hours
+    conv = np.array([0, 20, 50, 80, 90, 90, 80, 40, 20, 10, 30, 30, 30], dtype=float)
+    line = np.array([0, 30, 60, 120, 130, 140, 120, 60, 40, 20, 50, 50, 50], dtype=float)
+    strat = np.array([0, 0, 50, 100, 400, 600, 500, 300, 100, 50, 0, 0, 0], dtype=float)
+    offsets = np.array([0, 10, 13])
+    basetime = 3600.0 * np.r_[np.arange(10), np.arange(3)]
+    entry_vars, track_vars = radar_lifecycle(conv, line, strat, basetime, offsets, np.array([True, False]), 1.0, params, -9999)
+    # Cloud only, unorganized, genesis while the stratiform area is below its median (300 km^2 of the positive values), mature, decay
+    np.testing.assert_array_equal(entry_vars["lifecycle_stage"][:10], [1, 2, 2, 3, 4, 4, 4, 5, 5, 5])
+    assert (entry_vars["lifecycle_stage"][10:] == -9999).all()
+    np.testing.assert_array_equal(track_vars["lifecycle_evaluated"], [1, 0])
+    assert track_vars["lifecycle_complete_flag"][0] == 1 and track_vars["lifecycle_nmature"][0] == 1
+    # Starts unorganized, genesis, mature, mature 4 h after the start: all four requirements of the upscale flag
+    assert track_vars["lifecycle_upscale_flag"][0] & 15 == 15
+    assert track_vars["lifecycle_time_to_mature_hr"][0] == 4.0 and np.isnan(track_vars["lifecycle_time_to_mature_hr"][1])
 
 
 @pytest.fixture

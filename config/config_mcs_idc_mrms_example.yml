@@ -180,7 +180,13 @@ heavy_rainrate_thresh: 10.0            # [mm/h]
 landfrac_thresh: [90, 100]             # [%]
 nmaxpf: 10
 dbz_thresh: 10                         # [dBZ] dbztracknumber
-mcs_lifecycle_thresh: 8
+# MCS lifecycle stages (robust step, Feng et al. 2019: pyflextrkr/mcs_lifecycle.py, single method; line = major axis of the largest convective core,
+# convective and stratiform areas summed over the PFs of the cold cloud shield)
+mcs_lifecycle_thresh: 0               # [hour] the MCS that live at least this long are staged (0: all)
+mcs_lifecycle_line_thresh: 100        # [km] a convective line: the largest convective core at least this long
+mcs_lifecycle_gap_hour: 1.0           # [hour] longer interruptions (neither line nor stratiform area at the floor) end a mature stage
+mcs_lifecycle_smooth_hour: 0.5        # [hour] running median of the inputs (hourly data: one sample, no smoothing)
+mcs_lifecycle_sf_stat: 'median'       # mature stage: stratiform area at least the median of the track
 mapfeature_mcs_number_varname: mcs_number   # pixel map mcs_number: the number of the MCS track (1, 2, 3, ... of the stats file) on the MCS mask, 0 elsewhere (null: not written)
 
 # Movement speed
