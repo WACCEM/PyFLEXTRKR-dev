@@ -689,7 +689,8 @@ def _check_identifymcs_tb(config, strict):
         return False, message
     needed = ("mcs_status", "ccs_area", "track_duration") + (("track_type",) if config.get("track_idc", False) else ())
     missing = [v for v in needed if v not in names]
-    return (not missing and ntracks > 0), (f"variables {missing} are missing" if missing else f"{ntracks} MCS tracks")
+    return (not missing and ntracks > 0), (f"variables {missing} are missing" if missing else
+                                         f"{ntracks} MCS " + ("and IDC tracks" if config.get("track_idc", False) else "tracks"))
 
 
 def _check_matchpf(config, strict):
