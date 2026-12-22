@@ -33,7 +33,7 @@ counted and are listed apart.
 | what went wrong? | In 2020, nothing after **a fix of the Dask workers**: in the first 2020 run, two threads of a worker could import `dask.array` at the same time and one got a partially initialized module (`ImportError`); Dask re-ran the tasks, but in January a lost worker stalled the job for 8 min. The workers now import `dask.array` and `xarray` before their first task; the rerun had no error ([the fix](#the-dask-import-fix-and-the-first-2020-run)). In 2019 **the rain-map step hung**: a netCDF lock left locked by xarray's garbage collection on a Dask worker; fixed, no hang since ([the rain-map step](#the-rain-map-step-before-and-after-the-fix)) |
 | is every campaign output checked? | Yes: every step ran its output check (the frames, the tracks, the matched PF fraction, the pixel files, the rain maps): 0.2 s per track job and 0.9 s in the stats job |
 | how big is a year? | 253 GB on `$SCRATCH` |
-| what to request? | `--layout split` (the generator's default is one job per year on one node, not measured for global data), `--track-time 01:00:00` (default), `--stats-nodes 4 --stats-time 02:00:00` ([settings](#what-follows-for-the-settings)) |
+| what to request? | `--track-time 01:00:00` (default), `--stats-nodes 4 --stats-time 02:00:00` ([settings](#what-follows-for-the-settings)) |
 
 ![Node-hours of each step, previous workflow against the new one](https://github.com/FlexTRKR/PyFLEXTRKR/releases/download/docs-assets/perf_tbpf_imerg_2020_compare_steps.png)
 
@@ -368,7 +368,7 @@ Measured for a year of hourly files of 1200 x 3600 (IMERG 2020: 8,785) on Perlmu
 | setting | recommended | measured (IMERG 2020, unless 2019 is named) |
 |---|---|---|
 | `nprocesses` / workers per node | 128 on a one-node job, 64 per node of a multi-node stats job (the templates) | the largest worker of a track job needs 2.0 GB, the stats job's largest worker 3.2 GB (`sacct` MaxRSS of the worker step), the 7 GB limit was never reached |
-| `--layout` | `split` (the layout measured here; the default `single` is one job of all steps per year on one node, measured only for the [MCS-IDC tracking](tbradar_mcs_idc.md#performance)) | the 12 track jobs and the 4-node stats job of this page |
+| `--layout` | `split` (the default, measured here; `single` is one job of all steps per year on one node, measured only for the [MCS-IDC tracking](tbradar_mcs_idc.md#performance)) | the 12 track jobs and the 4-node stats job of this page |
 | `--track-time` | `01:00:00` (the default) | 14.9 - 16.4 min: the default leaves a factor of 3.7 |
 | `--stats-nodes` | 4 for a year | the stats steps up to speed: 36.4 min on 4 nodes (2.4 node-hours); 2019 against a projected 118.6 min on one node: 3.1 times faster for 1.3 times the node-hours. trackstats, identifymcs, robustmcs, the dense file and trackpcp gain little from nodes (serial parts), mapfeature, speed and matchpf gain most. The stats job waited 19 min for its 4 nodes (2019: 53 min): one node starts earlier |
 | `--stats-time` | **`02:00:00`** on 4 nodes (the default `06:00:00` is for one node) | the stats job with all its steps (up to speed, the dense file, the rain maps, trackpcp): **60.8 min**; 2 h leaves a factor of 2.0; a shorter request would also be scheduled sooner but leaves little for a slow node or a year with more MCS (trackpcp grows with the rows) |
@@ -388,7 +388,7 @@ The output of a year is 253 GB on `$SCRATCH`, which is purged: copy what you kee
 # a checkout of a commit that no later change can reach (see the method), and the files of the campaign (nothing is submitted without --submit)
 git worktree add --detach /path/to/code HEAD
 python /path/to/code/config/generate_tbpf_mcstracking_scripts.py -s 2020-01 -e 2020-12 -c /path/to/code/config/config_mcs_tbpf_imergv7_global_template.yml -o campaign_2020 \
-    --input-dir /path/to/IR_IMERG_Combined_V07B/ --root-path /path/to/mcs_tbpf/2020 --account <account> --layout split --track-time 01:00:00 --stats-nodes 4 --stats-time 02:00:00 --trackpcp on --profile-dir /path/to/mcs_tbpf/2020/profile --pin-code --submit
+    --input-dir /path/to/IR_IMERG_Combined_V07B/ --root-path /path/to/mcs_tbpf/2020 --account <account> --track-time 01:00:00 --stats-nodes 4 --stats-time 02:00:00 --trackpcp on --profile-dir /path/to/mcs_tbpf/2020/profile --pin-code --submit
 # when all jobs have ended: the numbers and figures 3 - 5
 python Analysis/collect_campaign_performance.py --campaign-dir campaign_2020 --root /path/to/mcs_tbpf/2020 -o campaign.json --tag "IMERG V07B 2020" --save-sacct sacct.txt
 python Analysis/make_performance_tbpf_figures.py --data campaign.json --outdir figures --name imerg_2020

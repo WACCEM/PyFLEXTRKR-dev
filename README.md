@@ -193,7 +193,7 @@ netCDF file. Optional monthly rain maps and precipitation along the tracks are i
 ```bash
 cd config
 python generate_tbpf_mcstracking_scripts.py -s 2009-01 -e 2009-12 -c my_template.yml -o campaign_2009 \
-    --input-dir /path/to/olr_pcp --root-path /path/to/output --account <account> --layout split --stats-nodes 4   # writes the jobs
+    --input-dir /path/to/olr_pcp --root-path /path/to/output --account <account> --stats-nodes 4            # writes the jobs
 python generate_tbpf_mcstracking_scripts.py <the same options> --submit                                    # submits them
 ```
 

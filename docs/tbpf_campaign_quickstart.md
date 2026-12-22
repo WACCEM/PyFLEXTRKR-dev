@@ -87,7 +87,7 @@ The thresholds of the tracking (Tb, area, duration) are those of the published g
 | outputs | `--root-path` (fills `TRACK_DIR`): one new folder per campaign | `--root-path $SCRATCH/mcs_tbpf/2009` |
 | raw model output (remap template only) | `--raw-dir` (fills `RAW_DIR`) | `--raw-dir /path/to/raw_output` |
 | Slurm | `--account` (required), `--qos` (default `regular`), `--mail-user` | `--account <account>` |
-| layout | `--layout`: `single` (default: one job of all steps per year, on one node) or `split` (a track job per month, all at once, then a stats job that stitches the months: faster for a year of global data) | `--layout split` |
+| layout | `--layout`: `split` (default: a track job per month, all at once, then a stats job that stitches the months: much faster for a year of global data) or `single` (one job of all steps per year, on one node; recommended for the [MCS-IDC tracking](tbradar_mcs_idc.md#many-months-a-campaign)) | default |
 | size of the stats job (`--layout split`) | `--stats-nodes` (1 to 4; 4 for a year), `--stats-time` (default `06:00:00`; `02:00:00` with 4 nodes for a year) | `--stats-nodes 4 --stats-time 02:00:00` |
 | Python environment of the jobs | `--python-env` (default: the environment that runs the generator) | `--python-env /path/to/conda/env` |
 | keep the code of the jobs fixed | `--pin-code`: the jobs import the checkout of the generator, not whatever your installed copy holds when they start | |
@@ -109,7 +109,7 @@ cd PyFLEXTRKR/config
 
 ```bash
 python generate_tbpf_mcstracking_scripts.py -s 2009-01 -e 2009-12 -c my_template.yml -o campaign_2009 \
-    --input-dir /path/to/olr_pcp --root-path $SCRATCH/mcs_tbpf/2009 --account <account> --layout split --stats-nodes 4 --stats-time 02:00:00
+    --input-dir /path/to/olr_pcp --root-path $SCRATCH/mcs_tbpf/2009 --account <account> --stats-nodes 4 --stats-time 02:00:00
 ```
 
 It prints the jobs and what each one waits for, and writes into `campaign_2009/` one config and one Slurm script per job:

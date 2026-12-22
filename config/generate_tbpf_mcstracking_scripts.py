@@ -6,11 +6,12 @@ two months stays one track (docs/stitching.md, docs/tbpf_mcs_workflow.md).
 
 The months are split into chunks of --chunk-months months (default 12: one year is one chunk). --layout decides how a chunk is run:
 
-  --layout single (default)   one job per chunk, on one node: all the steps over the whole chunk (all<first>_<last>; a chunk of one month is
+  --layout split (default)    the months of a chunk are tracked at the same time by jobs of one node, then stitched (below); faster, more
+                              node-hours, more queue waits. A chunk of one month is the plain job of all steps. Much faster for global data.
+  --layout single             one job per chunk, on one node: all the steps over the whole chunk (all<first>_<last>; a chunk of one month is
                               month<YYYYMM>). Nothing is stitched: the tracks of a chunk are made in one piece. Simpler, fewer node-hours,
-                              one queue wait; it takes longer than the split layout (docs/tbradar_mcs_idc.md#performance).
-  --layout split              the months of a chunk are tracked at the same time by jobs of one node, then stitched (below); faster, more
-                              node-hours, more queue waits. A chunk of one month is the plain job of all steps.
+                              one queue wait; it takes longer than the split layout. Recommended for the MCS-IDC tracking
+                              (docs/tbradar_mcs_idc.md#performance).
 
 The jobs of the split layout, for a chunk of several months:
 
@@ -543,7 +544,7 @@ def build_campaign(periods, config_template, output_dir, input_dir=None, root_pa
         layout: string (default: 'split')
             'split': the periods of a chunk are tracked by jobs of their own and stitched by the stats job of the chunk; 'single': one job of
             all steps per chunk, on one node, over the whole chunk (named all<first>_<last>, its tracking folder <first name>_<last name>).
-            A chunk of one period is the plain job of all steps in both. The command line default is 'single' (main).
+            A chunk of one period is the plain job of all steps in both. The command line default is also 'split' (main).
 
     Returns:
         jobs: list of dictionaries
@@ -777,9 +778,9 @@ def main():
                              'date of the next one plus this, so that the shared cloudid file is in the window of both months')
     parser.add_argument('--chunk-months', type=int, default=12,
                         help='months per chunk (default: %(default)s: a year; 1: plain monthly jobs)')
-    parser.add_argument('--layout', choices=['single', 'split'], default='single',
-                        help='single (default): one job of all steps per chunk, on one node; split: a track job per month, all at once, then a stats '
-                             'job that stitches the months (faster, more node-hours and queue waits)')
+    parser.add_argument('--layout', choices=['single', 'split'], default='split',
+                        help='split (default): a track job per month, all at once, then a stats job that stitches the months (faster, more '
+                             'node-hours and queue waits); single: one job of all steps per chunk, on one node (recommended for MCS-IDC)')
     parser.add_argument('--account', required=True, help='Slurm account')
     parser.add_argument('--qos', default='regular', help='Slurm QOS (default: %(default)s)')
     parser.add_argument('--python-env', default=DEFAULT_PYTHON_ENV, help='conda environment of the jobs (default: the environment that runs '

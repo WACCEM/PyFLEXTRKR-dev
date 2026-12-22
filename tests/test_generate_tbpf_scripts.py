@@ -418,13 +418,15 @@ def test_the_single_layout_is_one_job_of_all_steps_per_chunk_on_one_node(tmp_pat
         _campaign(tmp_path / "bad", layout="monthly")
 
 
-def test_the_command_line_default_is_the_single_layout(tmp_path, monkeypatch, capsys):
-    """The generator without --layout writes one job per year; --layout split writes the track jobs and the stats job."""
+def test_the_command_line_default_is_the_split_layout(tmp_path, monkeypatch, capsys):
+    """The generator without --layout writes the track jobs and the stats job; --layout single writes one job per year."""
     base = ["generate", "-s", "2009-01", "-e", "2009-12", "-c", TEMPLATE, "--account", "m9999", "--input-dir", str(tmp_path / "in")]
+    # Default (split): 12 monthly track jobs and one stats job that stitches them
     monkeypatch.setattr(sys, "argv", base + ["-o", str(tmp_path / "a"), "--root-path", str(tmp_path / "ra")])
     assert G.main() == 0
-    assert [j["name"] for j in json.load(open(tmp_path / "a" / "jobs.json"))] == ["all200901_200912"]
-    monkeypatch.setattr(sys, "argv", base + ["-o", str(tmp_path / "b"), "--root-path", str(tmp_path / "rb"), "--layout", "split"])
-    assert G.main() == 0
-    names = [j["name"] for j in json.load(open(tmp_path / "b" / "jobs.json"))]
+    names = [j["name"] for j in json.load(open(tmp_path / "a" / "jobs.json"))]
     assert names[:2] == ["track200901", "track200902"] and names[-1] == "stats200901_200912" and len(names) == 13
+    # --layout single: one job of all the steps for the year
+    monkeypatch.setattr(sys, "argv", base + ["-o", str(tmp_path / "b"), "--root-path", str(tmp_path / "rb"), "--layout", "single"])
+    assert G.main() == 0
+    assert [j["name"] for j in json.load(open(tmp_path / "b" / "jobs.json"))] == ["all200901_200912"]
