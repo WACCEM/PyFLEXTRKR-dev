@@ -140,7 +140,7 @@ In the 5 x 5 mean that finds the PFs, no echo counts as 0 dBZ and pixels that ar
 | `cloudtb_core`, `cloudtb_cold` | 225, 241 | Tb of the cold core and of the edge of the CCS [K] |
 | `area_thresh`, `mincoldcorepix` | 64, 4 | Smallest CCS [km²], smallest core [pixels] |
 | `medfiltsize` | 5 | Window that fills missing Tb ([how it works](tbpf_mcs_workflow.md#missing-tb-pixels)) |
-| `miss_thresh` | 0.2 | An hour with more missing Tb is skipped |
+| `miss_thresh` | 0.5 | An hour with more missing Tb is skipped |
 | `linkpf`, `linkpf_varname`, `pf_dbz_thresh`, `pf_link_area_thresh` | 1, `reflectivity_comp`, 28, 400 | Join CCSs that share a PF of at least 400 km². `reflectivity_lowlevel` uses the 2-km level, as Li et al. (2021) do |
 | `othresh`, `timegap` | 0.5, 3.1 | Overlap fraction; longest gap between two linked times [h] |
 
@@ -212,7 +212,7 @@ python config/generate_mcs_idc_year_jobs.py --sources mrms --years 2021-2026 --r
 - The output is in `<root>/<source>/<year>/`. An hour without a radar file is missing data: the clouds are tracked, but have no PF.
 - A year ends at 23:00 on its last day. Tracks that cross the new year are cut there.
 - Outside the radar coverage there is no MCS or IDC, because both need the radar echo.
-- An hour with more missing Tb than `miss_thresh` (20 % of the domain) is skipped. Tracks continue across up to 2 skipped hours (`timegap`). `--miss-thresh 0.5` includes the hours that only lack the Tb of the eastern US (31-33 % of the domain, about 140 hours in 2004 and in 2008), but the tracks in the missing part are then cut at that hour.
+- An hour with more missing Tb than `miss_thresh` (50 % of the domain, the same for all the years) is skipped. Tracks continue across up to 2 skipped hours (`timegap`). The limit keeps the hours that only lack the Tb of the eastern US (31-33 % of the domain, about 140 hours in 2004 and in 2008), but the tracks in the missing part are cut at that hour. With `--miss-thresh 0.2` these hours are skipped for the whole domain.
 
 ## Output
 

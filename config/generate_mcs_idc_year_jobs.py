@@ -124,7 +124,7 @@ def make_config(source, start, end, root_path, input_dir, nprocesses, miss_thres
             ("\nreflectivity_noecho_values: [-99.]", "\nreflectivity_noecho_values: [-9999.]")):
         text = replace_once(text, old, new)
     if miss_thresh is not None:
-        text = replace_once(text, "\nmiss_thresh: 0.2", f"\nmiss_thresh: {miss_thresh}")
+        text = replace_once(text, "\nmiss_thresh: 0.5 ", f"\nmiss_thresh: {miss_thresh} ")
     # The separate files; an hour without a file is missing data
     sources = {
         "radar": {"path": f"{input_dir}/{radar['folder']}/", "subdir_format": "%Y%m", "filename_format": radar["filename_format"],

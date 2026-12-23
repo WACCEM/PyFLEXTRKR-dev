@@ -122,7 +122,7 @@ smoothwindowdimensions: 10             # [pixels]
 medfiltsize: 5
 geolimits: [-90, -360, 90, 360]
 area_thresh: 64                        # [km^2]
-miss_thresh: 0.2
+miss_thresh: 0.5                       # an hour with a larger fraction of missing Tb is skipped (0.5 keeps the hours that only lack one satellite sector)
 cloudtb_core: 225.0
 cloudtb_cold: 241.0
 cloudtb_warm: 261.0
